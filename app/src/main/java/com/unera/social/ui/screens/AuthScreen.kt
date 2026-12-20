@@ -17,7 +17,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -347,15 +347,15 @@ fun LoginView(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(54.dp)
                             .testTag("login_submit_btn")
                     ) {
                         if (loading) {
                             CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Logging in...", fontSize = 17.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Logging in...", fontSize = 17.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
                         } else {
-                            Text("Log In", fontSize = 17.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Log In", fontSize = 17.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
 
@@ -368,10 +368,10 @@ fun LoginView(
                     ) {
                         Text(
                             text = "Forgot password?",
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             color = AuthBluePrimary,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .clickable { onNavigateToForgotPassword() }
                                 .testTag("login_forgot_password_link")
@@ -387,10 +387,10 @@ fun LoginView(
                         colors = ButtonDefaults.buttonColors(containerColor = AuthGreenSignup),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(54.dp)
                             .testTag("login_create_account_btn")
                     ) {
-                        Text("Create new account", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text("Create new account", fontSize = 16.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
@@ -645,7 +645,7 @@ fun RegisterView(
                     .testTag("register_back_btn")
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    imageVector = FeatheredIcons.BackChevron,
                     contentDescription = "Back",
                     tint = AuthTextPrimary,
                     modifier = Modifier.size(22.dp)
@@ -1358,14 +1358,14 @@ fun RegisterView(
                         colors = ButtonDefaults.buttonColors(containerColor = AuthBluePrimary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(54.dp)
                             .testTag("register_next_btn")
                     ) {
                         Text(
                             text = "Next",
-                            fontSize = 16.sp,
+                            fontSize = 17.sp,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                     }
@@ -1380,7 +1380,7 @@ fun RegisterView(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(54.dp)
                             .testTag("register_submit_btn")
                     ) {
                         if (loading) {
@@ -1392,17 +1392,17 @@ fun RegisterView(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Creating account...",
-                                fontSize = 16.sp,
+                                fontSize = 17.sp,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         } else {
                             Text(
                                 text = "Sign Up",
-                                fontSize = 16.sp,
+                                fontSize = 17.sp,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         }
@@ -1590,9 +1590,9 @@ fun ForgotPasswordView(
                     onClick = onBackToLogin,
                     shape = RoundedCornerShape(8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip, contentColor = AuthTextPrimary),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
                 ) {
-                    Text("Back to Login", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AuthTextPrimary)
+                    Text("Back to Login", fontSize = 16.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AuthTextPrimary)
                 }
             } else {
                 Text(
@@ -1638,9 +1638,9 @@ fun ForgotPasswordView(
                         onClick = onBackToLogin,
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip, contentColor = AuthTextPrimary),
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) {
-                        Text("Cancel", fontSize = 15.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AuthTextPrimary)
+                        Text("Cancel", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AuthTextPrimary)
                     }
 
                     Button(
@@ -1651,9 +1651,9 @@ fun ForgotPasswordView(
                         },
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AuthBluePrimary),
-                        modifier = Modifier.weight(1f).height(48.dp)
+                        modifier = Modifier.weight(1f).height(52.dp)
                     ) {
-                        Text("Send Link", fontSize = 15.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text("Send Link", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }

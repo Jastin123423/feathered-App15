@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -235,7 +235,7 @@ fun MarketplaceScreen(
                                 .clip(CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerText
                             )
@@ -320,10 +320,10 @@ fun MarketplaceScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (AppColors.isLight) Color.White else AppColors.primaryBlue
                             ),
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(40.dp)
+                                .height(44.dp)
                                 .testTag("sell_product_btn")
                         ) {
                             Text(
@@ -525,7 +525,8 @@ fun MarketplaceScreen(
                     ) {
                         Text(
                             text = "Reset",
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
                             fontFamily = InterFontFamily,
                             color = Color.White
                         )
@@ -564,7 +565,7 @@ fun MarketplaceScreen(
                                 .background(AppColors.headerIconBg)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerText
                             )

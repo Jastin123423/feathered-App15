@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -125,7 +125,7 @@ fun AdsManagerScreen(
                         .background(AppColors.headerIconBg)
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        imageVector = FeatheredIcons.BackChevron,
                         contentDescription = "Back",
                         tint = AppColors.headerIconTint,
                         modifier = Modifier.size(20.dp)
@@ -162,7 +162,7 @@ fun AdsManagerScreen(
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("New Ad", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("New Ad", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
             HorizontalDivider(color = AppColors.headerDivider, thickness = 1.dp)
@@ -402,7 +402,7 @@ fun AdsManagerScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue, contentColor = Color.White)
                             ) {
-                                Text("Create Campaign", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                Text("Create Campaign", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -443,12 +443,12 @@ fun AdsManagerScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                     ) {
-                        Text("Delete", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                        Text("Delete", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { campaignToDelete = null }) {
-                        Text("Cancel", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AppColors.textSecondary)
+                        Text("Cancel", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = AppColors.textSecondary)
                     }
                 }
             )
@@ -856,7 +856,7 @@ fun CampaignAnalyticsModal(
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Close", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                Text("Close", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
         }
     )

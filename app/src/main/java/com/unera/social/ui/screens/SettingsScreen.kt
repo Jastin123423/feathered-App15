@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
@@ -280,7 +280,7 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_back_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = if (colors.isLight) colors.headerIconTint else colors.textPrimary,
                                 modifier = Modifier.size(24.dp)
@@ -940,10 +940,10 @@ fun ChangePasswordModalDialog(
                                 .background(WebBorderDark)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = WebTextPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
@@ -1660,10 +1660,10 @@ fun EditProfileDetailsModalDialog(
                                 .background(WebBorderDark)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = WebTextPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
@@ -2090,7 +2090,7 @@ fun EmailAddressModalDialog(
                                 .clip(CircleShape)
                                 .background(WebBorderDark)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(18.dp))
+                            Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("Email Address", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = WebTextPrimary)
@@ -2164,7 +2164,7 @@ fun EmailAddressModalDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text("Send Verification Link", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Send Verification Link", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -2215,7 +2215,7 @@ fun TwoFactorModalDialog(
                                 .clip(CircleShape)
                                 .background(WebBorderDark)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(18.dp))
+                            Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("Two-Factor Authentication", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = WebTextPrimary)
@@ -2287,7 +2287,7 @@ fun TwoFactorModalDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text("Done", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Done", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -2340,7 +2340,7 @@ fun PrivacySettingsModalDialog(
                                 .clip(CircleShape)
                                 .background(WebBorderDark)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(18.dp))
+                            Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("Privacy Settings", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = WebTextPrimary)
@@ -2370,7 +2370,7 @@ fun PrivacySettingsModalDialog(
                                     ),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(opt, fontFamily = InterFontFamily, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(opt, fontFamily = InterFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -2425,7 +2425,7 @@ fun PrivacySettingsModalDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text("Save Preferences", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Save Preferences", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -2479,7 +2479,7 @@ fun NotificationPreferencesModalDialog(
                                 .clip(CircleShape)
                                 .background(WebBorderDark)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(18.dp))
+                            Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("Notification Preferences", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = WebTextPrimary)
@@ -2549,7 +2549,7 @@ fun NotificationPreferencesModalDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text("Done", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Done", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -2598,7 +2598,7 @@ fun BlockedUsersModalDialog(
                                 .clip(CircleShape)
                                 .background(WebBorderDark)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(18.dp))
+                            Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = WebTextPrimary, modifier = Modifier.size(22.dp))
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Text("Blocked Users", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, color = WebTextPrimary)
@@ -2652,7 +2652,7 @@ fun BlockedUsersModalDialog(
                                 .fillMaxWidth()
                                 .height(46.dp)
                         ) {
-                            Text("Close", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text("Close", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }

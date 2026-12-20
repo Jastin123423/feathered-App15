@@ -24,7 +24,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -347,12 +347,10 @@ fun ReelsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ChevronLeft,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = Color.White,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .offset(x = (-1).dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -446,12 +444,10 @@ fun ReelsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ChevronLeft,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = Color.White,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .offset(x = (-1).dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
@@ -487,7 +483,7 @@ fun ReelsScreen(
                             onClick = onRefresh,
                             colors = ButtonDefaults.buttonColors(containerColor = FbBlue)
                         ) {
-                            Text("Refresh", color = Color.White, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                            Text("Refresh", fontSize = 15.5.sp, color = Color.White, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                         }
                     }
                 }
@@ -905,12 +901,10 @@ private fun FacebookVideoItemView(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ChevronLeft,
+                        imageVector = FeatheredIcons.BackChevron,
                         contentDescription = "Back",
                         tint = Color.White,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .offset(x = (-1).dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }

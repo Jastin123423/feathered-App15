@@ -16,7 +16,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -239,7 +239,7 @@ fun CreatePostModal(
                         ) {
                             IconButton(onClick = { view = CreatePostView.MAIN }) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -346,7 +346,7 @@ fun CreatePostModal(
                         ) {
                             IconButton(onClick = { view = CreatePostView.MAIN }) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -411,7 +411,7 @@ fun CreatePostModal(
                         ) {
                             IconButton(onClick = { view = CreatePostView.MAIN }) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -960,7 +960,7 @@ fun CreatePostModal(
                                             ) {
                                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Add Photos", fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                                Text("Add Photos", fontSize = 14.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, maxLines = 1)
                                             }
 
                                             OutlinedButton(
@@ -976,7 +976,7 @@ fun CreatePostModal(
                                             ) {
                                                 Icon(Icons.Default.VideoCall, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Add Video", fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                                Text("Add Video", fontSize = 14.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, maxLines = 1)
                                             }
                                         }
                                     }
@@ -2048,7 +2048,7 @@ fun ProductDetailDialog(
                             .clip(CircleShape)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = AppColors.headerIconTint
                         )
@@ -2505,7 +2505,7 @@ fun CreateProductDialog(
                             .clip(CircleShape)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = AppColors.headerIconTint
                         )

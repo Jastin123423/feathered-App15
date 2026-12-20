@@ -191,7 +191,7 @@ fun MusicShareSheet(
                             .fillMaxWidth()
                             .height(48.dp)
                     ) {
-                        Text("Cancel", fontSize = 15.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                        Text("Cancel", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                     }
                 }
             }

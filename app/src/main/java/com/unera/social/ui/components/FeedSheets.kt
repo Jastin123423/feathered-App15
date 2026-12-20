@@ -726,7 +726,7 @@ fun GalleryViewerDialog(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // React Button: 3D animated Facebook reactions dock on hold/long-press
                             FacebookReactionButton(
@@ -755,9 +755,10 @@ fun GalleryViewerDialog(
                             // Share Button (Facing Northeast: ↗, Send icon rotated -35deg)
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0xFF1E293B).copy(alpha = 0.72f))
                                     .clickable(onClick = onShare)
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
                                     .testTag("gallery_share_post_btn_${post.id}"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -782,14 +783,20 @@ fun GalleryViewerDialog(
                             }
                         }
 
-                        IconButton(
-                            onClick = onSave,
-                            modifier = Modifier.testTag("gallery_save_post_btn_${post.id}")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFF1E293B).copy(alpha = 0.72f))
+                                .clickable(onClick = onSave)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                .testTag("gallery_save_post_btn_${post.id}"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (post.isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                                 contentDescription = "Save",
-                                tint = if (post.isSaved) Color(0xFF1877F2) else Color(0xFF94A3B8)
+                                tint = if (post.isSaved) Color(0xFF1877F2) else Color(0xFF94A3B8),
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
@@ -850,9 +857,10 @@ fun ReactionsSheetDialog(
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
-                            tint = AppColors.headerIconTint
+                            tint = AppColors.headerIconTint,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1589,10 +1597,10 @@ fun DiscussionsSheetDialog(
                                 .clip(CircleShape)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerIconTint,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
 

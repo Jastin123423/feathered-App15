@@ -373,9 +373,10 @@ private fun AdminBackgroundUploadDialog(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
-                            tint = AppColors.headerIconTint
+                            tint = AppColors.headerIconTint,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                     Text(
@@ -394,8 +395,8 @@ private fun AdminBackgroundUploadDialog(
                         Text(
                             text = "Change",
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
                             color = if (AppColors.isLight) Color.White else AppColors.primaryBlue
                         )
                     }

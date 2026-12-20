@@ -15,7 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -181,7 +181,7 @@ fun AdCreator(
                                     .background(AppColors.headerIconBg)
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Go Back",
                                     tint = AppColors.headerIconTint,
                                     modifier = Modifier.size(20.dp)
@@ -519,7 +519,7 @@ fun AdCreator(
                             }
 
                             TextButton(onClick = { step = 1 }) {
-                                Text("Change", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AppColors.primaryBlue, fontSize = 13.sp)
+                                Text("Change", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AppColors.primaryBlue, fontSize = 14.5.sp)
                             }
                         }
 
@@ -824,7 +824,7 @@ fun AdCreator(
                                     .weight(1f)
                                     .height(48.dp)
                             ) {
-                                Text("Back", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AppColors.textPrimary)
+                                Text("Back", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = AppColors.textPrimary)
                             }
 
                             Button(
@@ -835,7 +835,7 @@ fun AdCreator(
                                     .weight(2f)
                                     .height(48.dp)
                             ) {
-                                Text("Review Campaign", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                                Text("Review Campaign", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                             }
                         }
                     }
@@ -929,7 +929,7 @@ fun AdCreator(
                                     .weight(1f)
                                     .height(50.dp)
                             ) {
-                                Text("Edit Details", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AppColors.textPrimary)
+                                Text("Edit Details", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = AppColors.textPrimary)
                             }
 
                             Button(

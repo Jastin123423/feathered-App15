@@ -322,6 +322,10 @@ fun FacebookReactionDock(
     }
 }
 
+@Composable
+fun postActionPillBackground(): Color =
+    if (AppColors.isLight) Color(0xFFF0F2F5) else Color(0xFF1E293B).copy(alpha = 0.72f)
+
 /**
  * Facebook Reaction Action Button
  *
@@ -338,12 +342,15 @@ fun FacebookReactionButton(
     showReactionDock: Boolean,
     onToggleReactionDock: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    fontSize: TextUnit = 14.sp,
+    fontSize: TextUnit = 15.sp,
     fontFamily: FontFamily? = InterFontFamily,
-    unlikedTint: Color = AppColors.textPrimary
+    unlikedTint: Color = AppColors.textPrimary,
+    showShadedBackground: Boolean = true
 ) {
     val context = LocalContext.current
     val currentReaction = getFacebookReaction(myReaction)
+    val usePillShade = showShadedBackground && unlikedTint != Color.White
+    val pillBg = if (usePillShade) postActionPillBackground() else Color.Transparent
 
     val gifLoader = remember(context) {
         ImageLoader.Builder(context)
@@ -381,7 +388,8 @@ fun FacebookReactionButton(
         // The button itself
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(if (usePillShade) 20.dp else 8.dp))
+                .background(pillBg)
                 .pointerInput(showReactionDock) {
                     detectTapGestures(
                         onLongPress = {
@@ -396,7 +404,10 @@ fun FacebookReactionButton(
                         }
                     )
                 }
-                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .padding(
+                    horizontal = if (usePillShade) 12.dp else 6.dp,
+                    vertical = if (usePillShade) 7.dp else 6.dp
+                )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (currentReaction != null) {
@@ -419,10 +430,10 @@ fun FacebookReactionButton(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (likesCount > 0) "$likesCount" else currentReaction.label,
-                        color = currentReaction.color,
+                        color = if (likesCount > 0) unlikedTint else currentReaction.color,
                         fontSize = fontSize,
                         fontFamily = fontFamily,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     )
                 } else if (isLiked) {
                     Icon(
@@ -435,10 +446,10 @@ fun FacebookReactionButton(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = likesCount.toString(),
-                            color = Color(0xFFF43F5E),
+                            color = unlikedTint,
                             fontSize = fontSize,
                             fontFamily = fontFamily,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 } else {
@@ -455,7 +466,7 @@ fun FacebookReactionButton(
                             color = unlikedTint,
                             fontSize = fontSize,
                             fontFamily = fontFamily,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

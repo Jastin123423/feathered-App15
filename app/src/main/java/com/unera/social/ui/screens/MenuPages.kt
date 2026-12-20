@@ -13,7 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -118,7 +118,7 @@ fun SuggestedProfilesPage(
                                 .testTag("discover_people_back_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerIconTint,
                                 modifier = Modifier.size(20.dp)
@@ -347,7 +347,7 @@ fun BirthdaysPage(
                                 .testTag("birthdays_back_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerIconTint,
                                 modifier = Modifier.size(20.dp)
@@ -771,7 +771,7 @@ fun MemoriesPage(
                                     .testTag("memories_back_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint,
                                     modifier = Modifier.size(20.dp)
@@ -1042,7 +1042,7 @@ fun StoryFeedPage(
                                     .testTag("story_feed_back_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint,
                                     modifier = Modifier.size(20.dp)
@@ -1158,7 +1158,7 @@ fun StoryFeedPage(
                         ) {
                             Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Create Story", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            Text("Create Story", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
                         }
                     }
                 }

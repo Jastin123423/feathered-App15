@@ -757,49 +757,11 @@ fun EventFeedItemCard(
 
             // 2. Post Description (if any)
             if (event.description.isNotBlank() && !event.description.equals(event.title, ignoreCase = true)) {
-                val words = remember(event.description) {
-                    event.description.split(Regex("\\s+")).filter { it.isNotBlank() }
-                }
-                val hasMoreThan8Words = words.size > 8
-                val truncatedContent = remember(event.description, words) {
-                    if (words.size > 8) words.take(8).joinToString(" ") + "…" else event.description
-                }
-
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    Text(
-                        text = if (!hasMoreThan8Words || isExpandedText) event.description else truncatedContent,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 20.sp,
-                        lineHeight = 28.sp,
-                        color = AppColors.textBody
-                    )
-                    if (hasMoreThan8Words) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { isExpandedText = !isExpandedText }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                        ) {
-                            Text(
-                                text = if (isExpandedText) "See Less" else "See More",
-                                fontFamily = InterFontFamily,
-                                color = BrandBlue,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 16.sp
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = if (isExpandedText) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = BrandBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
+                ExpandablePostDescription(
+                    text = event.description,
+                    accentColor = BrandBlue,
+                    testTagPrefix = "event_${event.id}"
+                )
             }
 
             // 3. Exact EventPostCard body
@@ -860,7 +822,7 @@ fun EventFeedItemCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FacebookReactionButton(
                         isLiked = post.isLiked,
@@ -881,9 +843,10 @@ fun EventFeedItemCard(
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(postActionPillBackground())
                             .clickable(onClick = onShare)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("share_event_btn_${event.id}"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1233,8 +1196,8 @@ fun EventDetailModal(
                                     Text(
                                         text = if (event.isGoing) "✓ Going" else "Going",
                                         fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp
                                     )
                                 }
 
@@ -1249,8 +1212,8 @@ fun EventDetailModal(
                                     Text(
                                         text = if (event.isInterested) "✓ Interested" else "Interested",
                                         fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp,
                                         color = if (event.isInterested) Color.Black else AppColors.textPrimary
                                     )
                                 }

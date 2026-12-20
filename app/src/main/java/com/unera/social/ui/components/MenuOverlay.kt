@@ -51,17 +51,17 @@ private object SpaceMenuPalette {
     val AccentBlueBright = Color(0xFF2B86FF)
     val AccentBlueDeep = Color(0xFF1252C8)
 
-    val CardTop = Color(0xFF111B31)
-    val CardBottom = Color(0xFF0C1426)
-    val CardPressed = Color(0xFF162442)
-    val CardBorder = Color(0xFF213254)
-    val CardBorderPressed = Color(0xFF33558F)
+    val CardTop = Color(0xFF1E2E4D).copy(alpha = 0.44f)
+    val CardBottom = Color(0xFF15223B).copy(alpha = 0.34f)
+    val CardPressed = Color(0xFF243963).copy(alpha = 0.60f)
+    val CardBorder = Color.Transparent
+    val CardBorderPressed = Color(0xFF3B82F6).copy(alpha = 0.25f)
 
-    val CompactRowBg = Color(0xFF0E172B)
-    val CompactRowBorder = Color(0xFF1E2D4C)
+    val CompactRowBg = Color(0xFF1A2844).copy(alpha = 0.36f)
+    val CompactRowBorder = Color.Transparent
 
-    val GlassButtonBg = Color(0xFF111C33)
-    val GlassButtonBorder = Color(0xFF233558)
+    val GlassButtonBg = Color(0xFF1E2E4D).copy(alpha = 0.45f)
+    val GlassButtonBorder = Color.Transparent
 
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSubtitle = Color(0xFF8FA3C4)
@@ -774,9 +774,9 @@ private fun MenuProfileHeroCard(
                                 )
                                 Text(
                                     text = "View Profile",
-                                    fontSize = 12.sp,
+                                    fontSize = 13.5.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     maxLines = 1
                                 )
@@ -942,7 +942,7 @@ private fun MenuGridFeatureCard(
         interactionSource = interactionSource,
         shape = cardShape,
         color = Color.Transparent,
-        border = BorderStroke(1.dp, borderColor),
+        border = if (isPressed) BorderStroke(1.dp, borderColor) else null,
         modifier = modifier
             .scale(scale)
             .defaultMinSize(minHeight = 62.dp)
@@ -1037,7 +1037,7 @@ private fun MenuHorizontalFeatureRow(
         interactionSource = interactionSource,
         shape = cardShape,
         color = Color.Transparent,
-        border = BorderStroke(1.dp, borderColor),
+        border = if (isPressed) BorderStroke(1.dp, borderColor) else null,
         modifier = Modifier
             .fillMaxWidth()
             .scale(scale)
@@ -1152,7 +1152,7 @@ private fun MenuGlowingIconContainer(
                     .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color(0xFFEF4444))
-                    .border(1.5.dp, SpaceMenuPalette.CardTop, RoundedCornerShape(50))
+                    .border(1.5.dp, SpaceMenuPalette.BgMid, RoundedCornerShape(50))
                     .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1185,7 +1185,7 @@ private fun MenuCompactAccountRow(
         interactionSource = interactionSource,
         shape = RoundedCornerShape(11.dp),
         color = if (isPressed) SpaceMenuPalette.CardPressed else SpaceMenuPalette.CompactRowBg,
-        border = BorderStroke(1.dp, borderColor),
+        border = if (isPressed) BorderStroke(1.dp, borderColor) else null,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
@@ -1279,9 +1279,9 @@ private fun MenuLogoutButton(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "Log Out",
-                fontSize = 15.sp,
+                fontSize = 16.5.sp,
                 fontFamily = InterFontFamily,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = SpaceMenuPalette.LogoutText
             )
         }

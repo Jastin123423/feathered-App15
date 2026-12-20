@@ -518,9 +518,9 @@ fun AdPreview(
                 ) {
                     Text(
                         text = data.cta.ifBlank { "Learn More" },
-                        fontSize = 14.sp,
+                        fontSize = 15.5.sp,
                         fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                 }

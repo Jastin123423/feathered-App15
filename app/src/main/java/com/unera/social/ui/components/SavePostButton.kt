@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -48,7 +49,8 @@ fun SavePostButton(
     modifier: Modifier = Modifier,
     isVideo: Boolean = false,
     size: Dp = 22.dp,
-    testTag: String = "save_post_btn"
+    testTag: String = "save_post_btn",
+    showShadedBackground: Boolean = !isVideo
 ) {
     val coroutineScope = rememberCoroutineScope()
     val scale = remember { Animatable(1f) }
@@ -88,15 +90,21 @@ fun SavePostButton(
     }
     val actionDesc = if (isSaved) "Remove from saved" else "Save post"
 
+    val pillBg = if (showShadedBackground) postActionPillBackground() else Color.Transparent
+
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(if (showShadedBackground) 20.dp else 8.dp))
+            .background(pillBg)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = handleToggle
             )
-            .padding(4.dp)
+            .padding(
+                horizontal = if (showShadedBackground) 11.dp else 4.dp,
+                vertical = if (showShadedBackground) 7.dp else 4.dp
+            )
             .scale(currentScale)
             .semantics { contentDescription = actionDesc }
             .testTag(testTag),

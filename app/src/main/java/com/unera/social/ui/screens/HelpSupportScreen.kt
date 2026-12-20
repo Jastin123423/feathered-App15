@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -358,7 +358,7 @@ private fun HelpSupportMainContent(
                             modifier = Modifier.testTag("help_back_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Back",
                                 tint = AppColors.headerIconTint
                             )
@@ -928,7 +928,7 @@ private fun HelpArticleDetailScreen(
                         modifier = Modifier.testTag("help_detail_back_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = AppColors.headerIconTint
                         )
@@ -1354,7 +1354,7 @@ private fun ContactSupportDialog(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Done", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                            Text("Done", fontSize = 15.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                         }
                     }
                 } else {

@@ -8,7 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -107,10 +107,10 @@ fun TermsOfServiceScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = null,
                             tint = if (AppColors.isLight) AppColors.primaryBlue else AppColors.textSecondary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "Back",
@@ -646,7 +646,7 @@ fun TermsOfServiceScreen(
                         ) {
                             Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Return to UNERA", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text("Return to UNERA", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                         }
 
                         if (onOpenPrivacy != null) {
@@ -658,7 +658,7 @@ fun TermsOfServiceScreen(
                             ) {
                                 Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp), tint = AppColors.textPrimary)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Privacy Policy", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp, color = AppColors.textPrimary)
+                                Text("Privacy Policy", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = AppColors.textPrimary)
                             }
                         }
                     }

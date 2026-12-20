@@ -762,8 +762,9 @@ fun FeedScreen(
                                         Text(
                                             text = "Refresh Feed",
                                             color = Color.White,
+                                            fontSize = 15.5.sp,
                                             fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
@@ -1785,9 +1786,9 @@ fun WebPostCard(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (actualIsFollowing) AppColors.bgChip else AppColors.primaryBlue
                         ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.height(40.dp)
                     ) {
                         Icon(
                             imageVector = if (actualIsFollowing) Icons.Filled.Check else Icons.Filled.PersonAdd,
@@ -1840,16 +1841,10 @@ fun WebPostCard(
             if (post.sharedPost != null) {
                 // Sharer's caption if any
                 if (cleanContent.isNotBlank()) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        Text(
-                            text = cleanContent,
-                            fontSize = 20.sp,
-                            lineHeight = 28.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            color = AppColors.textBody
-                        )
-                    }
+                    ExpandablePostDescription(
+                        text = cleanContent,
+                        testTagPrefix = "post_${post.id}_sharer"
+                    )
                 }
 
                 // Shared Original Post content & media (no container card, edge-to-edge left 0 and right 0)
@@ -1896,49 +1891,10 @@ fun WebPostCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else if (resolvedSharedBody.isNotBlank()) {
-                    val sharedWords = remember(resolvedSharedBody) {
-                        resolvedSharedBody.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    }
-                    val sharedHasMoreThan8Words = sharedWords.size > 8
-                    val sharedTruncatedContent = remember(resolvedSharedBody, sharedWords) {
-                        if (sharedWords.size > 8) sharedWords.take(8).joinToString(" ") + "…" else resolvedSharedBody
-                    }
-
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        Text(
-                            text = if (!sharedHasMoreThan8Words || isExpandedSharedText) resolvedSharedBody else sharedTruncatedContent,
-                            fontSize = 20.sp,
-                            lineHeight = 28.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            color = AppColors.textBody
-                        )
-                        if (sharedHasMoreThan8Words) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { isExpandedSharedText = !isExpandedSharedText }
-                                    .padding(vertical = 4.dp, horizontal = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (isExpandedSharedText) "See Less" else "See More",
-                                    color = Color(0xFF1877F2),
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = if (isExpandedSharedText) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = Color(0xFF1877F2),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
+                    ExpandablePostDescription(
+                        text = resolvedSharedBody,
+                        testTagPrefix = "shared_post_${sharedPost.id}"
+                    )
                 }
 
                 // Special Post types within shared post
@@ -2049,49 +2005,10 @@ fun WebPostCard(
                         !post.backgroundStyle.startsWith("none|")
 
                 if (!isDuplicateText && postBodyText.isNotBlank() && !hasBackground) {
-                    val words = remember(postBodyText) {
-                        postBodyText.split(Regex("\\s+")).filter { it.isNotBlank() }
-                    }
-                    val hasMoreThan8Words = words.size > 8
-                    val truncatedContent = remember(postBodyText, words) {
-                        if (words.size > 8) words.take(8).joinToString(" ") + "…" else postBodyText
-                    }
-
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                        Text(
-                            text = if (!hasMoreThan8Words || isExpandedText) postBodyText else truncatedContent,
-                            fontSize = 20.sp,
-                            lineHeight = 28.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            color = AppColors.textBody
-                        )
-                        if (hasMoreThan8Words) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { isExpandedText = !isExpandedText }
-                                    .padding(vertical = 4.dp, horizontal = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (isExpandedText) "See Less" else "See More",
-                                    color = Color(0xFF1877F2),
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = if (isExpandedText) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = Color(0xFF1877F2),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
+                    ExpandablePostDescription(
+                        text = postBodyText,
+                        testTagPrefix = "post_${post.id}"
+                    )
                 } else if (hasBackground && postBodyText.isNotBlank()) {
                     TextPostBackgroundView(
                         backgroundStyle = post.backgroundStyle,
@@ -2209,8 +2126,8 @@ fun WebPostCard(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(8.dp),
+                            .height(50.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1877F2))
                     ) {
                         Text(
@@ -2295,7 +2212,7 @@ fun WebPostCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // React Button: 3D animated Facebook reactions dock on hold/long-press
                     FacebookReactionButton(
@@ -2324,9 +2241,10 @@ fun WebPostCard(
                     // Share Button (Facing Northeast: ↗, Send icon rotated -35deg)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(postActionPillBackground())
                             .clickable(onClick = onShare)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("share_post_btn_${post.id}"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2703,14 +2621,14 @@ fun EventPostCard(
                     Button(
                         onClick = { handleRSVPClick("going") },
                         enabled = !loading && !isPast,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (rsvpStatus == "going") Color(0xFF45BD62) else Color(0xFF1877F2),
                             disabledContainerColor = if (rsvpStatus == "going") Color(0xFF45BD62).copy(alpha = 0.5f) else Color(0xFF1877F2).copy(alpha = 0.5f)
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(50.dp)
                     ) {
                         Text(
                             text = if (rsvpStatus == "going") "✓ Going" else "Going",
@@ -2725,7 +2643,7 @@ fun EventPostCard(
                     Button(
                         onClick = { handleRSVPClick("interested") },
                         enabled = !loading && !isPast,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (rsvpStatus == "interested") Color(0xFFF7B928) else AppColors.bgChip,
                             disabledContainerColor = if (rsvpStatus == "interested") Color(0xFFF7B928).copy(alpha = 0.5f) else AppColors.bgChip.copy(alpha = 0.5f)
@@ -2733,7 +2651,7 @@ fun EventPostCard(
                         border = if (rsvpStatus == "interested") null else BorderStroke(1.dp, AppColors.borderStrong),
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(50.dp)
                     ) {
                         Text(
                             text = if (rsvpStatus == "interested") "✓ Interested" else "Interested",
@@ -3143,7 +3061,7 @@ fun JobPostingCard(
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Apply Now", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                Text("Apply Now", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -3225,7 +3143,7 @@ fun MusicPostCard(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                    Text("Play", fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -3387,7 +3305,7 @@ fun FeedStoryCard(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Watch Story", fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                    Text("Watch Story", fontSize = 14.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -3563,7 +3481,7 @@ fun SharedProductCard(
                 ) {
                     Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("View in MarketPoint", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text("View in MarketPoint", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
         }
@@ -3706,7 +3624,7 @@ fun SharedEventCard(
                 ) {
                     Icon(Icons.Default.Event, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("View Event Details", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                    Text("View Event Details", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
         }
@@ -3846,7 +3764,7 @@ fun SharedStoryCard(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Watch Story", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                    Text("Watch Story", fontSize = 14.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -4065,48 +3983,12 @@ fun SharedPostNestedCard(
                             .clip(RoundedCornerShape(8.dp))
                     )
                 } else if (sharedPost.content.isNotBlank()) {
-                    val words = remember(sharedPost.content) {
-                        sharedPost.content.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                    }
-                    val hasMoreThan8Words = words.size > 8
-                    val truncatedContent = remember(sharedPost.content, words) {
-                        if (words.size > 8) words.take(8).joinToString(" ") + "…" else sharedPost.content
-                    }
-
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = if (!hasMoreThan8Words || isExpandedSharedText) sharedPost.content else truncatedContent,
-                        fontSize = 20.sp,
-                        lineHeight = 28.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        color = AppColors.textBody
+                    ExpandablePostDescription(
+                        text = sharedPost.content,
+                        contentPadding = PaddingValues(0.dp),
+                        testTagPrefix = "embedded_shared_${sharedPost.id}"
                     )
-                    if (hasMoreThan8Words) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { isExpandedSharedText = !isExpandedSharedText }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                        ) {
-                            Text(
-                                text = if (isExpandedSharedText) "See Less" else "See More",
-                                color = Color(0xFF1877F2),
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 16.sp
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = if (isExpandedSharedText) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = Color(0xFF1877F2),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
                 }
 
                 if (mediaList.isNotEmpty()) {
@@ -4248,7 +4130,7 @@ fun PeopleYouMayKnowSection(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(36.dp)
+                                    .height(44.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isFollowing) Icons.Filled.Check else Icons.Filled.PersonAdd,
@@ -4395,14 +4277,14 @@ fun GroupsYouMayJoinSection(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(34.dp),
-                                contentPadding = PaddingValues(vertical = 4.dp)
+                                    .heightIn(min = 38.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = if (isJoined) "Joined" else "Join Group",
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.Bold,
                                     color = if (isJoined) AppColors.textPrimary else Color.White
                                 )
                             }

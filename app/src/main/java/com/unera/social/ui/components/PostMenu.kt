@@ -389,16 +389,16 @@ fun PostMenu(
                             modifier = Modifier.testTag("delete-post-back-btn")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = FeatheredIcons.BackChevron,
                                 contentDescription = "Cancel",
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 "Cancel",
-                                fontSize = 14.sp,
+                                fontSize = 15.5.sp,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Bold
                             )
                         }
 
@@ -636,9 +636,10 @@ fun PostMenu(
                             ) {
                                 Text(
                                     "Cancel and Keep",
-                                    fontSize = 14.sp,
+                                    fontSize = 15.5.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
 
@@ -915,9 +916,9 @@ fun EditPostModal(
                         ) {
                             Text(
                                 "Cancel",
-                                fontSize = 14.sp,
+                                fontSize = 15.5.sp,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Bold
                             )
                         }
 

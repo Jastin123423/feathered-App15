@@ -465,14 +465,14 @@ fun SponsoredPostCard(
                     containerColor = Color(0xFF1877F2),
                     contentColor = Color.White
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier.height(36.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 38.dp)
             ) {
                 Text(
                     text = ad.cta.ifBlank { "Learn More" },
-                    fontSize = 13.sp,
+                    fontSize = 14.5.sp,
                     fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(

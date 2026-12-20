@@ -13,7 +13,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -211,10 +211,10 @@ fun MusicSystemScreen(
                             .background(AppColors.headerIconBg)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = AppColors.headerIconTint,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
@@ -527,7 +527,7 @@ private fun MusicFeedContent(
                         ),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Text("Studio", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                        Text("Studio", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                     }
                 }
 
@@ -783,7 +783,7 @@ private fun MusicFeedContent(
                                 ) {
                                     Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Creator Studio", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                    Text("Creator Studio", fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                                 OutlinedButton(
                                     onClick = onRefresh,
@@ -795,7 +795,7 @@ private fun MusicFeedContent(
                                 ) {
                                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Refresh", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                    Text("Refresh", fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1639,7 +1639,7 @@ private fun AlbumDetailContent(
                             .background(AppColors.headerIconBg)
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back to Albums",
                             tint = AppColors.headerIconTint
                         )
@@ -1704,7 +1704,7 @@ private fun AlbumDetailContent(
                     ) {
                         Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Play All (${album.totalTracks})", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                        Text("Play All (${album.totalTracks})", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1852,7 +1852,7 @@ private fun CreatorStudioDashboard(
                 ) {
                     Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Upload New Content", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                    Text("Upload New Content", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
             }
         }
@@ -2071,7 +2071,7 @@ private fun UploadSongStudio(
                         .background(AppColors.bgCard)
                         .border(1.dp, AppColors.border, CircleShape)
                 ) {
-                    Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = AppColors.textPrimary)
+                    Icon(imageVector = FeatheredIcons.BackChevron, contentDescription = "Back", tint = AppColors.textPrimary)
                 }
 
                 Column {
@@ -2134,7 +2134,7 @@ private fun UploadSongStudio(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Single", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                            Text("Single", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                         }
 
                         Button(
@@ -2149,7 +2149,7 @@ private fun UploadSongStudio(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Album", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                            Text("Album", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -2241,7 +2241,7 @@ private fun UploadSongStudio(
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = uploadAccent)
                                 ) {
-                                    Text("Change Artwork", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                    Text("Change Artwork", fontSize = 14.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -2375,7 +2375,7 @@ private fun UploadSongStudio(
                                     shape = RoundedCornerShape(8.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = uploadAccent)
                                 ) {
-                                    Text("Change", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                    Text("Change", fontSize = 14.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                                 }
                             }
                         } else {
@@ -2725,7 +2725,7 @@ private fun ArtistProfileReleasesContent(
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.6f))
                 ) {
-                    Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    Icon(imageVector = FeatheredIcons.BackChevron, contentDescription = "Back", tint = Color.White)
                 }
 
                 Row(

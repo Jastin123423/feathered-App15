@@ -132,9 +132,10 @@ fun MusicCommentsSheet(
                             ) {
                                 IconButton(onClick = onClose) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        imageVector = FeatheredIcons.BackChevron,
                                         contentDescription = "Back",
-                                        tint = AppColors.headerIconTint
+                                        tint = AppColors.headerIconTint,
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                                 Text(
@@ -152,7 +153,7 @@ fun MusicCommentsSheet(
                                     color = if (AppColors.isLight) Color.White else AppColors.primaryBlue,
                                     fontSize = 16.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }

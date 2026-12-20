@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -144,6 +144,7 @@ fun ProfileScreen(
     var showEditProfileModal by remember { mutableStateOf(false) }
     var showAnalyticsDashboard by remember { mutableStateOf(false) }
     var showModActionsMenu by remember { mutableStateOf(false) }
+    var showProfileOptionsMenu by remember { mutableStateOf(false) }
     var showSuspendDialog by remember { mutableStateOf(false) }
     var suspendDuration by remember { mutableStateOf("week") }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -297,36 +298,31 @@ fun ProfileScreen(
                                     .background(AppColors.headerIconBg)
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = user.name,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp,
-                                    fontFamily = InterFontFamily,
-                                    color = AppColors.headerText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (user.isVerified) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    VerifiedBadge(size = 16.dp)
-                                }
-                            }
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val displayUsername = if (user.username.startsWith("@")) user.username else "@${user.username}"
                             Text(
-                                text = "@${user.username}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Normal,
+                                text = displayUsername,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
                                 fontFamily = InterFontFamily,
-                                color = AppColors.headerSubtext
+                                color = AppColors.headerText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            if (user.isVerified) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                VerifiedBadge(size = 16.dp)
+                            }
                         }
 
                         // More options / Admin button
@@ -476,17 +472,80 @@ fun ProfileScreen(
                                 }
                             }
                         } else {
-                            IconButton(
-                                onClick = {
-                                    clipboardManager.setText(AnnotatedString("https://unera.social/profile/${user.id}"))
-                                    toastMessage = "Profile link copied to clipboard!"
+                            Box {
+                                IconButton(
+                                    onClick = { showProfileOptionsMenu = true },
+                                    modifier = Modifier.testTag("profile_more_options_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "More options",
+                                        tint = AppColors.headerIconTint
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Share,
-                                    contentDescription = "Share Profile",
-                                    tint = AppColors.headerIconTint
-                                )
+
+                                DropdownMenu(
+                                    expanded = showProfileOptionsMenu,
+                                    onDismissRequest = { showProfileOptionsMenu = false },
+                                    modifier = Modifier
+                                        .background(AppColors.bgCard)
+                                        .border(1.dp, AppColors.borderStrong, RoundedCornerShape(10.dp))
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Share",
+                                                color = AppColors.textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = InterFontFamily
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Share,
+                                                contentDescription = null,
+                                                tint = AppColors.textPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("profile_menu_share_item"),
+                                        onClick = {
+                                            showProfileOptionsMenu = false
+                                            clipboardManager.setText(AnnotatedString("https://unera.social/profile/${user.id}"))
+                                            toastMessage = "Profile link copied to clipboard!"
+                                        }
+                                    )
+
+                                    if (isMe) {
+                                        HorizontalDivider(color = AppColors.border)
+
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Edit Profile",
+                                                    color = AppColors.textPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = InterFontFamily
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = null,
+                                                    tint = AppColors.textPrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("profile_menu_edit_item"),
+                                            onClick = {
+                                                showProfileOptionsMenu = false
+                                                if (isGuest) onRequestAuth() else { showEditProfileModal = true }
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -822,14 +881,14 @@ fun ProfileScreen(
                                     if (isGuest) onRequestAuth() else onAddStoryClick()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(48.dp)
                             ) {
                                 Icon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Add to story", color = Color.White, fontWeight = FontWeight.Medium, fontSize = 15.sp, fontFamily = InterFontFamily)
+                                Text("Add to story", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, fontFamily = InterFontFamily, maxLines = 1)
                             }
 
                             Button(
@@ -837,15 +896,15 @@ fun ProfileScreen(
                                     if (isGuest) onRequestAuth() else { showAnalyticsDashboard = true }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(48.dp)
                                     .testTag("profile_analytics_button")
                             ) {
                                 Icon(Icons.Filled.Insights, null, tint = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8), modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Analytics", color = AppColors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 15.sp, fontFamily = InterFontFamily)
+                                Text("Analytics", color = AppColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, fontFamily = InterFontFamily, maxLines = 1)
                             }
                         } else {
                             Button(
@@ -853,14 +912,14 @@ fun ProfileScreen(
                                     if (isGuest) onRequestAuth() else onMessageUser(user)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(48.dp)
                             ) {
                                 Icon(Icons.Filled.ChatBubble, null, tint = AppColors.textPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Message", color = AppColors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 15.sp, fontFamily = InterFontFamily)
+                                Text("Message", color = AppColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, fontFamily = InterFontFamily, maxLines = 1)
                             }
 
                             Button(
@@ -870,10 +929,10 @@ fun ProfileScreen(
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isFollowing) AppColors.bgChip else AppColors.primaryBlue
                                 ),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(48.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isFollowing) Icons.Filled.Check else Icons.Filled.PersonAdd,
@@ -885,9 +944,10 @@ fun ProfileScreen(
                                 Text(
                                     text = if (isFollowing) "Following" else "Follow",
                                     color = if (isFollowing) AppColors.textPrimary else Color.White,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp,
-                                    fontFamily = InterFontFamily
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.5.sp,
+                                    fontFamily = InterFontFamily,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -947,10 +1007,10 @@ fun ProfileScreen(
                                             containerColor = Color(0xFF059669),
                                             contentColor = Color.White
                                         ),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 34.dp)
                                     ) {
-                                        Text("Unsuspend", fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                                        Text("Unsuspend", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                                     }
                                 }
                             }
@@ -1584,12 +1644,12 @@ fun ProfileScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                     ) {
-                        Text("Confirm Suspend", color = Color.White, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                        Text("Confirm Suspend", fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showSuspendDialog = false }) {
-                        Text("Cancel", color = AppColors.textSecondary, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                        Text("Cancel", fontSize = 15.sp, color = AppColors.textSecondary, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                     }
                 }
             )
@@ -1629,7 +1689,7 @@ fun AboutProfileTab(
             )
             if (isMe) {
                 TextButton(onClick = onEditClick) {
-                    Text("Edit Details", color = AppColors.primaryBlue, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                    Text("Edit Details", fontSize = 15.sp, color = AppColors.primaryBlue, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                 }
             }
         }
@@ -1847,7 +1907,7 @@ fun EmptyStateView(
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                Text(buttonText, color = Color.White, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                Text(buttonText, fontSize = 15.5.sp, color = Color.White, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
             }
         }
     }
@@ -1896,7 +1956,7 @@ fun EditProfileModal(
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = AppColors.headerIconTint
                         )

@@ -16,7 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -69,8 +69,10 @@ import com.unera.social.data.PostsApiService
 import com.unera.social.ui.components.MediaGrid
 import androidx.compose.ui.platform.testTag
 import com.unera.social.ui.components.DiscussButton
+import com.unera.social.ui.components.ExpandablePostDescription
 import com.unera.social.ui.components.FacebookReactionButton
 import com.unera.social.ui.components.FacebookReactionSummaryRow
+import com.unera.social.ui.components.postActionPillBackground
 import com.unera.social.ui.components.REACTION_EMOJIS
 import com.unera.social.ui.components.TextPostBackgroundView
 import com.unera.social.ui.components.commentBubbleBackgroundColor
@@ -251,7 +253,7 @@ fun GroupsScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = AppColors.headerIconTint)
+                                Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = AppColors.headerIconTint)
                             }
                             Text(
                                 text = "Groups",
@@ -475,9 +477,11 @@ fun GroupsScreen(
                                                 Button(
                                                     onClick = { showCategoryDialog = true },
                                                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
-                                                    shape = RoundedCornerShape(12.dp)
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                                    modifier = Modifier.height(50.dp)
                                                 ) {
-                                                    Text("Create Group", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                                                    Text("Create Group", fontFamily = InterFontFamily, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                                 }
                                             }
                                         }
@@ -614,18 +618,22 @@ fun GroupsScreen(
                                                 onClick = { onAcceptInvite(invite.id, invite.groupId) },
                                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                                                 shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
                                             ) {
-                                                Text("Accept & Join", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
+                                                Text("Accept & Join", fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                             }
                                             OutlinedButton(
                                                 onClick = { onDeclineInvite(invite.id) },
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = AppColors.textBody),
                                                 border = BorderStroke(1.dp, AppColors.borderStrong),
                                                 shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
                                             ) {
-                                                Text("Decline", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                                Text("Decline", fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                             }
                                         }
                                     }
@@ -779,12 +787,13 @@ fun GroupListItem(
                     fontFamily = InterFontFamily,
                     color = AppColors.textPrimary,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
+                    fontSize = 18.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Icon(catIcon, contentDescription = null, tint = catColor, modifier = Modifier.size(14.dp))
+                Icon(catIcon, contentDescription = null, tint = catColor, modifier = Modifier.size(16.dp))
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -792,7 +801,7 @@ fun GroupListItem(
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Normal,
                 color = AppColors.textSecondary,
-                fontSize = 12.sp
+                fontSize = 13.sp
             )
         }
 
@@ -801,9 +810,10 @@ fun GroupListItem(
                 onClick = onJoinClick,
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                 shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.height(44.dp)
             ) {
-                Text("Join", fontFamily = InterFontFamily, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                Text("Join", fontFamily = InterFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
         } else {
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AppColors.textMuted)
@@ -902,7 +912,7 @@ fun GroupDetailScreen(
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.6f))
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(FeatheredIcons.BackChevron, contentDescription = "Back", tint = Color.White)
                     }
 
                     Row {
@@ -957,15 +967,16 @@ fun GroupDetailScreen(
                             text = group.name,
                             fontFamily = InterFontFamily,
                             color = AppColors.textPrimary,
-                            fontSize = 20.sp,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "${when (group.category) { "recruitment" -> "Careers & Hiring"; "buy_sell" -> "Buy & Sell"; else -> "General" }} • ${if (group.isPrivate) "Private" else "Public"} • ${group.membersCount} members",
                             fontFamily = InterFontFamily,
                             color = catColor,
-                            fontSize = 12.sp,
+                            fontSize = 19.sp,
+                            lineHeight = 24.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -983,31 +994,37 @@ fun GroupDetailScreen(
                             onClick = onLeaveGroup,
                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Joined", fontFamily = InterFontFamily, color = AppColors.textPrimary, fontWeight = FontWeight.Medium)
+                            Text("Joined", fontFamily = InterFontFamily, fontSize = 15.5.sp, color = AppColors.textPrimary, fontWeight = FontWeight.Bold)
                         }
 
                         Button(
                             onClick = { showInviteModal = true },
                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
                         ) {
                             Icon(Icons.Default.PersonAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Invite", fontFamily = InterFontFamily, color = Color.White, fontWeight = FontWeight.Medium)
+                            Text("Invite", fontFamily = InterFontFamily, fontSize = 15.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     } else {
                         Button(
                             onClick = onJoinGroup,
                             colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
                         ) {
-                            Text("Join Group", fontFamily = InterFontFamily, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+                            Text("Join Group", fontFamily = InterFontFamily, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.5.sp)
                         }
                     }
                 }
@@ -1449,7 +1466,7 @@ fun GroupDetailScreen(
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text("About this community", fontFamily = InterFontFamily, color = AppColors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text(group.description.ifBlank { "No description provided." }, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textBody, fontSize = 14.sp, lineHeight = 20.sp)
+                            Text(group.description.ifBlank { "No description provided." }, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textBody, fontSize = 16.sp, lineHeight = 23.sp)
                             Spacer(modifier = Modifier.height(16.dp))
                             HorizontalDivider(color = AppColors.border)
                             Spacer(modifier = Modifier.height(12.dp))
@@ -1768,30 +1785,31 @@ fun GroupPostCard(
                             fontFamily = InterFontFamily,
                             color = AppColors.textPrimary,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            fontSize = 21.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (post.author.isVerified) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            VerifiedBadge(size = 15.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            VerifiedBadge(size = 21.dp)
                         }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(PostsApiService.formatRelativeTime(post.createdAt), fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 12.sp)
-                        Text("•", fontFamily = InterFontFamily, color = AppColors.textSecondary, fontSize = 12.sp)
+                        Text(PostsApiService.formatRelativeTime(post.createdAt), fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 13.sp)
+                        Text("•", fontFamily = InterFontFamily, color = AppColors.textSecondary, fontSize = 13.sp)
                         if (isCareer) {
-                            Icon(Icons.Default.Work, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(12.dp))
-                            Text("Recruitment", fontFamily = InterFontFamily, color = Color(0xFF45BD62), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.Work, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(13.dp))
+                            Text("Recruitment", fontFamily = InterFontFamily, color = Color(0xFF45BD62), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         } else if (isBuySell) {
-                            Icon(Icons.Default.Storefront, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(12.dp))
-                            Text("Marketplace", fontFamily = InterFontFamily, color = Color(0xFFF7B928), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.Storefront, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(13.dp))
+                            Text("Marketplace", fontFamily = InterFontFamily, color = Color(0xFFF7B928), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         } else {
-                            Icon(Icons.Default.Groups, contentDescription = null, tint = AppColors.primaryBlue, modifier = Modifier.size(12.dp))
-                            Text("Group Post", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 12.sp)
+                            Icon(Icons.Default.Groups, contentDescription = null, tint = AppColors.primaryBlue, modifier = Modifier.size(13.dp))
+                            Text("Group Post", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 13.sp)
                         }
                     }
                 }
@@ -1859,16 +1877,16 @@ fun GroupPostCard(
                             Text(
                                 text = post.jobTitle ?: "Job Opening",
                                 fontFamily = InterFontFamily,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = AppColors.textPrimary
                             )
                             if (!post.company.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Business, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Business, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(17.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(post.company, fontFamily = InterFontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = AppColors.textBody)
+                                    Text(post.company, fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = AppColors.textBody)
                                 }
                             }
 
@@ -1881,16 +1899,16 @@ fun GroupPostCard(
                             ) {
                                 if (!post.location.isNullOrBlank()) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(15.dp))
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text(post.location, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 12.sp, color = AppColors.textSecondary)
+                                        Text(post.location, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 13.sp, color = AppColors.textSecondary)
                                     }
                                 }
                                 if (!post.jobType.isNullOrBlank()) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(15.dp))
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text(post.jobType, fontFamily = InterFontFamily, fontSize = 12.sp, color = Color(0xFFF7B928), fontWeight = FontWeight.SemiBold)
+                                        Text(post.jobType, fontFamily = InterFontFamily, fontSize = 13.sp, color = Color(0xFFF7B928), fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -1898,9 +1916,9 @@ fun GroupPostCard(
                             if (!post.salary.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.AttachMoney, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Default.AttachMoney, contentDescription = null, tint = Color(0xFF45BD62), modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(2.dp))
-                                    Text(post.salary, fontFamily = InterFontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF45BD62))
+                                    Text(post.salary, fontFamily = InterFontFamily, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF45BD62))
                                 }
                             }
 
@@ -1931,11 +1949,11 @@ fun GroupPostCard(
                                     colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue, contentColor = Color.White),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(46.dp)
+                                        .height(52.dp)
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Apply Now", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, fontSize = 15.sp)
+                                    Text("Apply Now", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
                                 }
                             }
                         }
@@ -1965,16 +1983,16 @@ fun GroupPostCard(
                                     .background(Color(0xFFF7B928).copy(alpha = 0.15f))
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
-                                Text(post.condition, fontFamily = InterFontFamily, color = Color(0xFFF7B928), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(post.condition, fontFamily = InterFontFamily, color = Color(0xFFF7B928), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                     if (!post.location.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(12.dp))
+                            Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFF7B928), modifier = Modifier.size(13.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(post.location, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 12.sp)
+                            Text(post.location, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 13.sp)
                         }
                     }
                 }
@@ -1995,33 +2013,10 @@ fun GroupPostCard(
                     modifier = Modifier.fillMaxWidth()
                 )
             } else if (cleanContent.isNotBlank()) {
-                val words = remember(cleanContent) { cleanContent.split("\\s+".toRegex()).filter { it.isNotEmpty() } }
-                val isLong = words.size > 25 || cleanContent.length > 180
-                val displayText = if (isExpandedText || !isLong) cleanContent else words.take(25).joinToString(" ") + "…"
-
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    Text(
-                        text = displayText,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        color = AppColors.textPrimary,
-                        fontSize = 16.sp,
-                        lineHeight = 23.sp
-                    )
-                    if (isLong) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (isExpandedText) "See Less" else "See More",
-                            fontFamily = InterFontFamily,
-                            color = AppColors.primaryBlue,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                            modifier = Modifier
-                                .clickable { isExpandedText = !isExpandedText }
-                                .padding(vertical = 2.dp)
-                        )
-                    }
-                }
+                ExpandablePostDescription(
+                    text = cleanContent,
+                    testTagPrefix = "group_post_${post.id}"
+                )
             }
 
             // Attached Media Grid
@@ -2035,62 +2030,75 @@ fun GroupPostCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Reactions / Discussions / Shares Summary Header
-            if (post.likesCount > 0 || post.commentsCount > 0 || post.sharesCount > 0) {
+            // Engagement Stats Row (19sp React.., Discuss.., Shares matching FeedScreen)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // 3D Non-moving Overlapping Reactions & Count
+                FacebookReactionSummaryRow(
+                    likesCount = post.likesCount,
+                    onOpenReactions = onOpenReactions,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = InterFontFamily,
+                    abbreviateLabel = true,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Discussions & Shares
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 3D Non-moving Overlapping Reactions & Count
-                    FacebookReactionSummaryRow(
-                        likesCount = post.likesCount,
-                        onOpenReactions = onOpenReactions
+                    Text(
+                        text = "${formatCount(post.commentsCount)} Discuss..",
+                        color = AppColors.textSecondary,
+                        fontSize = 19.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onComment)
                     )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (post.commentsCount > 0) {
-                            Text(
-                                text = "${post.commentsCount} Discussions",
-                                fontFamily = InterFontFamily,
-                                color = AppColors.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable(onClick = onComment)
-                            )
-                        }
-                        if (post.commentsCount > 0 && post.sharesCount > 0) {
-                            Text("•", fontFamily = InterFontFamily, color = AppColors.textSecondary, fontSize = 13.sp)
-                        }
-                        if (post.sharesCount > 0) {
-                            Text(
-                                text = "${post.sharesCount} Shares",
-                                fontFamily = InterFontFamily,
-                                color = AppColors.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clickable(onClick = onShare)
-                            )
-                        }
-                    }
+                    Text(
+                        text = "•",
+                        color = AppColors.textSecondary,
+                        fontSize = 19.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal
+                    )
+                    Text(
+                        text = "${formatCount(post.sharesCount)} Shares",
+                        color = AppColors.textSecondary,
+                        fontSize = 19.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onShare)
+                    )
                 }
             }
 
             HorizontalDivider(color = AppColors.border, thickness = 1.dp)
 
-            // Action Buttons Row: React, Discuss, Share, Save (Matching Feed & Web)
+            // Action Buttons Row: React, Discuss, Share, Save (19sp counts matching FeedScreen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // React Button with 3D Facebook reactions dock on hold/long-press
                     FacebookReactionButton(
@@ -2101,21 +2109,29 @@ fun GroupPostCard(
                         onReact = onReact,
                         showReactionDock = showReactionDock,
                         onToggleReactionDock = { showReactionDock = it },
+                        fontSize = 19.sp,
+                        fontFamily = InterFontFamily,
                         modifier = Modifier.testTag("like_post_btn_${post.id}")
                     )
 
                     // Discuss Button
                     DiscussButton(
                         commentCount = post.commentsCount,
-                        onClick = onComment
+                        onClick = onComment,
+                        testTag = "comment_post_btn_${post.id}",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = InterFontFamily
                     )
 
                     // Share Button (Facing Northeast: ↗)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(postActionPillBackground())
                             .clickable(onClick = onShare)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("share_post_btn_${post.id}"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -2132,7 +2148,7 @@ fun GroupPostCard(
                                 text = formatCount(post.sharesCount),
                                 fontFamily = InterFontFamily,
                                 color = AppColors.textPrimary,
-                                fontSize = 14.sp,
+                                fontSize = 19.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -2143,7 +2159,7 @@ fun GroupPostCard(
                 SavePostButton(
                     isSaved = isSaved,
                     onToggle = onSave,
-                    size = 20.dp,
+                    size = 22.dp,
                     testTag = "save_group_post_btn_${post.id}"
                 )
             }
@@ -2191,6 +2207,7 @@ fun GroupPostCard(
                         Column(modifier = Modifier.weight(1f)) {
                             Box(
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(commentBubbleBackgroundColor())
                                     .clickable(onClick = onComment)
@@ -2207,7 +2224,7 @@ fun GroupPostCard(
                                         )
                                         if (currentComment.author.isVerified) {
                                             Spacer(modifier = Modifier.width(5.dp))
-                                            VerifiedBadge(size = 16.dp)
+                                            VerifiedBadge(size = 17.dp)
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
@@ -2223,44 +2240,52 @@ fun GroupPostCard(
                                     )
                                 }
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(start = 6.dp)
                             ) {
-                                Text(
-                                    text = if (currentComment.timestamp.isNotBlank()) currentComment.timestamp else "Just now",
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    color = AppColors.textMuted,
-                                    fontSize = 11.sp
-                                )
-                                Text(
-                                    text = if (currentComment.isLiked) "❤️ Liked" else "Like",
-                                    fontFamily = InterFontFamily,
-                                    color = if (currentComment.isLiked) Color(0xFFF43F5E) else AppColors.textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.clickable(onClick = onComment)
-                                )
+                                if (currentComment.timestamp.isNotBlank()) {
+                                    Text(
+                                        text = currentComment.timestamp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AppColors.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                val commentLikeColor = if (currentComment.isLiked) AppColors.primaryBlue else AppColors.textSecondary
+                                Row(
+                                    modifier = Modifier.clickable(onClick = onComment),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (currentComment.isLiked) "Liked" else "Like",
+                                        fontFamily = InterFontFamily,
+                                        color = commentLikeColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (currentComment.isLiked) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    if (currentComment.likesCount > 0) {
+                                        Text(
+                                            text = formatCount(currentComment.likesCount),
+                                            fontFamily = InterFontFamily,
+                                            color = commentLikeColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = "Reply",
                                     fontFamily = InterFontFamily,
                                     color = AppColors.textSecondary,
-                                    fontSize = 11.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.clickable(onClick = onComment)
                                 )
-                                if (currentComment.likesCount > 0) {
-                                    Text(
-                                        text = "❤️ ${currentComment.likesCount}",
-                                        fontFamily = InterFontFamily,
-                                        color = Color(0xFFF43F5E),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
                             }
                         }
                     }
@@ -2284,7 +2309,7 @@ fun GroupPostCard(
                                 .drawBehind {
                                     val startX = 19.dp.toPx()
                                     val curveEndX = 38.dp.toPx()
-                                    val targetY = 16.dp.toPx()
+                                    val targetY = 20.dp.toPx()
                                     val stroke = 1.5.dp.toPx()
 
                                     drawLine(
@@ -2310,7 +2335,7 @@ fun GroupPostCard(
                             FeatheredAvatar(
                                 name = reply.author.name,
                                 imageUrl = reply.author.profileImageUrl,
-                                size = 24.dp,
+                                size = 32.dp,
                                 username = reply.author.username
                             )
 
@@ -2319,23 +2344,24 @@ fun GroupPostCard(
                             Column(modifier = Modifier.weight(1f)) {
                                 Box(
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(commentBubbleBackgroundColor())
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     val annotatedString = buildAnnotatedString {
-                                        withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AppColors.textPrimary, fontSize = 13.sp)) {
+                                        withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AppColors.textPrimary, fontSize = 17.sp)) {
                                             append(reply.author.name)
                                         }
                                         if (!targetUser.isNullOrBlank()) {
                                             append(" ")
-                                            withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF93C5FD), fontSize = 13.sp)) {
+                                            withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF93C5FD), fontSize = 17.sp)) {
                                                 append(targetUser)
                                             }
                                         }
                                         if (cleanReplyText.isNotBlank()) {
                                             append(" ")
-                                            withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textBody, fontSize = 13.sp)) {
+                                            withStyle(SpanStyle(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textBody, fontSize = 18.sp)) {
                                                 append(cleanReplyText)
                                             }
                                         }
@@ -2345,52 +2371,61 @@ fun GroupPostCard(
                                         Text(
                                             text = annotatedString,
                                             fontFamily = InterFontFamily,
-                                            maxLines = 1,
+                                            lineHeight = 23.sp,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
                                         if (reply.author.isVerified) {
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            VerifiedBadge(size = 12.dp)
+                                            VerifiedBadge(size = 15.dp)
                                         }
                                     }
                                 }
 
                                 Row(
-                                    modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(
-                                        text = if (reply.timestamp.isNotBlank()) reply.timestamp else "Just now",
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 11.sp,
-                                        color = AppColors.textSecondary
-                                    )
-                                    Text(
-                                        text = if (reply.isLiked) "❤️ Liked" else "Like",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (reply.isLiked) Color(0xFFF43F5E) else AppColors.textSecondary
-                                    )
+                                    if (reply.timestamp.isNotBlank()) {
+                                        Text(
+                                            text = reply.timestamp,
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.Normal,
+                                            fontSize = 12.sp,
+                                            color = AppColors.textSecondary
+                                        )
+                                    }
+                                    val replyLikeColor = if (reply.isLiked) AppColors.primaryBlue else AppColors.textSecondary
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (reply.isLiked) "Liked" else "Like",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (reply.isLiked) FontWeight.Bold else FontWeight.Medium,
+                                            color = replyLikeColor
+                                        )
+                                        if (reply.likesCount > 0) {
+                                            Text(
+                                                text = formatCount(reply.likesCount),
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = replyLikeColor
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = "Reply",
                                         fontFamily = InterFontFamily,
-                                        fontSize = 11.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = AppColors.textSecondary
                                     )
-                                    if (reply.likesCount > 0) {
-                                        Text(
-                                            text = "❤️ ${reply.likesCount}",
-                                            fontFamily = InterFontFamily,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFFF43F5E)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -2494,7 +2529,7 @@ fun CategorySelectionDialog(
                         ) {
                             IconButton(onClick = onDismiss) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -2722,7 +2757,7 @@ fun CreateGroupDialog(
                         ) {
                             IconButton(onClick = onDismiss) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -3114,7 +3149,7 @@ fun CreateGroupPostDialog(
                         ) {
                             IconButton(onClick = onDismiss) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerIconTint
                                 )
@@ -4104,7 +4139,7 @@ fun InviteFollowersDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Done", color = AppColors.primaryBlue, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily) }
+            TextButton(onClick = onDismiss) { Text("Done", fontSize = 15.5.sp, color = AppColors.primaryBlue, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily) }
         },
         containerColor = AppColors.bgCard
     )
@@ -4133,13 +4168,13 @@ fun ShareGroupDialog(
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Copy Group Link", fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                    Text("Copy Group Link", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close", color = AppColors.textSecondary, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily) }
+            TextButton(onClick = onDismiss) { Text("Close", fontSize = 15.5.sp, color = AppColors.textSecondary, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily) }
         },
         containerColor = AppColors.bgCard
     )
@@ -4224,7 +4259,7 @@ fun GroupSettingsDialog(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Delete Group", color = AppColors.dangerText, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                    Text("Delete Group", fontSize = 15.5.sp, color = AppColors.dangerText, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                 }
             }
         },
@@ -4233,11 +4268,11 @@ fun GroupSettingsDialog(
                 onClick = { onSave(name.trim(), desc.trim(), postingAllowed) },
                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue, contentColor = Color.White)
             ) {
-                Text("Save", fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                Text("Save", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = AppColors.textSecondary, fontWeight = FontWeight.Medium, fontFamily = InterFontFamily) }
+            TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 15.5.sp, color = AppColors.textSecondary, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily) }
         },
         containerColor = AppColors.bgCard
     )

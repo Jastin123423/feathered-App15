@@ -423,7 +423,7 @@ fun MessagesScreen(
                     ) {
                         Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Start a Chat", fontWeight = FontWeight.Medium, fontFamily = InterFontFamily)
+                        Text("Start a Chat", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, fontFamily = InterFontFamily)
                     }
                 }
             }

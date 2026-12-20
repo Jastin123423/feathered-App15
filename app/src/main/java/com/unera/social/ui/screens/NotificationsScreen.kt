@@ -12,7 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -180,7 +180,7 @@ fun NotificationsScreen(
                                     .testTag("notifications_back_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    imageVector = FeatheredIcons.BackChevron,
                                     contentDescription = "Back",
                                     tint = AppColors.headerText
                                 )
@@ -991,9 +991,9 @@ private fun NotificationCard(
                                 ),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.borderStrong),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp)
+                                modifier = Modifier.heightIn(min = 36.dp)
                             ) {
-                                Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Cancel", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }

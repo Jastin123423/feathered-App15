@@ -17,7 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
@@ -121,7 +121,7 @@ fun AnalyticsDashboardScreen(
                             .testTag("analytics_back_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back to Profile",
                             tint = AppColors.headerIconTint
                         )
@@ -289,7 +289,7 @@ fun AnalyticsDashboardScreen(
                     },
                     confirmButton = {
                         TextButton(onClick = { showInfoDialog = false }) {
-                            Text("Got it", color = FeatheredBlue, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                            Text("Got it", fontSize = 15.5.sp, color = FeatheredBlue, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold)
                         }
                     },
                     containerColor = FeatheredSurface,
@@ -1247,9 +1247,10 @@ private fun AudienceDashboardContent(
                         ) {
                             Text(
                                 text = if (showAllCountries) "See less" else "See more (${countries.size - 4})",
+                                fontSize = 15.sp,
                                 color = FeatheredBlue,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

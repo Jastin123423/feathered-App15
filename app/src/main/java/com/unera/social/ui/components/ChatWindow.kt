@@ -296,10 +296,10 @@ fun ChatWindow(
                             .testTag("chat_header_back_btn")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = FeatheredIcons.BackChevron,
                             contentDescription = "Back",
                             tint = headerActionTint,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
 
@@ -540,9 +540,9 @@ fun ChatWindow(
                     ) {
                         Text(
                             "Cancel",
-                            fontSize = 13.sp,
+                            fontSize = 15.sp,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -1783,8 +1783,9 @@ fun ChatWindow(
                         Text(
                             "Cancel",
                             color = AppColors.textPrimary,
+                            fontSize = 15.5.sp,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }

@@ -230,16 +230,16 @@ fun FeatheredTopBar(
                                 containerColor = if (colors.isLight) Color.White else Color(0xFF1877F2),
                                 contentColor = if (colors.isLight) Color(0xFF1877F2) else Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(38.dp)
                                 .testTag("top_bar_login_btn")
                         ) {
                             Text(
                                 text = "Log In",
-                                fontSize = 13.sp,
+                                fontSize = 14.5.sp,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = if (colors.isLight) Color(0xFF1877F2) else Color.White
                             )
                         }

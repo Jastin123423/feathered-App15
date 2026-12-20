@@ -136,11 +136,11 @@ fun FeatheredBottomNav(
                 ) {
                     Text(
                         text = "POST",
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         color = colors.primaryBlue,
-                        letterSpacing = 0.8.sp,
+                        letterSpacing = 0.5.sp,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(bottom = 5.dp)
@@ -416,7 +416,8 @@ private fun NavTabItem(
             text = label,
             fontSize = 14.sp,
             fontFamily = InterFontFamily,
-            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = (-0.1).sp,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
