@@ -1669,12 +1669,13 @@ fun VideoDiscussionModal(
 
                                                 Spacer(modifier = Modifier.height(2.dp))
 
-                                                Text(
+                                                SocialRichText(
                                                     text = comment.text,
                                                     fontFamily = InterFontFamily,
                                                     fontWeight = FontWeight.Normal,
                                                     fontSize = 13.5.sp,
                                                     color = AppColors.textBody,
+                                                    accentColor = AppColors.primaryBlue,
                                                     lineHeight = 18.sp
                                                 )
                                             }

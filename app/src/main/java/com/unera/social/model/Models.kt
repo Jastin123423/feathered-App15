@@ -19,6 +19,7 @@ enum class Screen {
     AUTH,
     HELP_SUPPORT,
     SEARCH,
+    HASHTAG,
     TERMS
 }
 

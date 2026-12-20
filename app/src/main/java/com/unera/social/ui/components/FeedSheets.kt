@@ -1979,6 +1979,43 @@ fun DiscussionsSheetDialog(
                     }
                 }
 
+                // @Mention Autocomplete Panel directly above the comment input bar
+                var commentSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(newCommentText.length)) }
+                val commentFieldValue = remember(newCommentText, commentSelection) {
+                    val safeStart = commentSelection.start.coerceIn(0, newCommentText.length)
+                    val safeEnd = commentSelection.end.coerceIn(0, newCommentText.length)
+                    androidx.compose.ui.text.input.TextFieldValue(
+                        text = newCommentText,
+                        selection = androidx.compose.ui.text.TextRange(safeStart, safeEnd)
+                    )
+                }
+                val activeMention = remember(commentFieldValue.text, commentFieldValue.selection.end) {
+                    com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                        commentFieldValue.text,
+                        commentFieldValue.selection.end
+                    )
+                }
+                var selectedMentionMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
+                val socialActions = LocalSocialTextActions.current
+
+                MentionAutocompletePanel(
+                    activeMention = activeMention,
+                    onSelectUser = { user ->
+                        val token = activeMention ?: return@MentionAutocompletePanel
+                        val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                            commentFieldValue.text,
+                            token,
+                            user
+                        )
+                        val handleKey = com.unera.social.data.SocialEntityParser.resolveMentionHandle(user).lowercase()
+                        selectedMentionMap = selectedMentionMap + (handleKey to user.id)
+                        newCommentText = updatedText
+                        commentSelection = androidx.compose.ui.text.TextRange(newCursor)
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    maxHeightDp = 190
+                )
+
                 // Sticky Bottom Input bar
                 Row(
                     modifier = Modifier
@@ -2018,10 +2055,19 @@ fun DiscussionsSheetDialog(
                         )
                     }
 
+                    val mentionAccent = AppColors.primaryBlue
+                    val commentVisualTransformation = remember(mentionAccent) {
+                        SocialTextVisualTransformation(mentionAccent)
+                    }
+
                     // Input Text Field
                     OutlinedTextField(
-                        value = newCommentText,
-                        onValueChange = { newCommentText = it },
+                        value = commentFieldValue,
+                        onValueChange = { updated ->
+                            newCommentText = updated.text
+                            commentSelection = updated.selection
+                        },
+                        visualTransformation = commentVisualTransformation,
                         placeholder = {
                             Text(
                                 text = if (replyingToAuthor != null) "Reply to $replyingToAuthor..." else "Comment as ${currentUser.name.split(" ").firstOrNull() ?: "you"}...",
@@ -2051,6 +2097,12 @@ fun DiscussionsSheetDialog(
                         onClick = {
                             if (canSend) {
                                 val trimmedText = newCommentText.trim()
+                                val resolvedMentions = com.unera.social.data.SocialEntityParser.resolveMentionedUserIds(
+                                    text = trimmedText,
+                                    knownUsers = socialActions.knownUsers,
+                                    selectedHandleToUserId = selectedMentionMap,
+                                    excludeUserId = currentUser.id
+                                )
                                 val tempId = -System.currentTimeMillis()
                                 if (replyingToComment != null) {
                                     val parentId = replyingToComment!!.id
@@ -2077,8 +2129,20 @@ fun DiscussionsSheetDialog(
                                             userId = currentUser.id,
                                             text = trimmedText,
                                             parentCommentId = parentId,
-                                            imageUrl = selectedImageUri?.toString()
+                                            imageUrl = selectedImageUri?.toString(),
+                                            mentionedUserIds = resolvedMentions
                                         )
+                                        if (resolvedMentions.isNotEmpty()) {
+                                            com.unera.social.data.NotificationsApiService.sendMentionNotifications(
+                                                actorId = currentUser.id,
+                                                mentionedUserIds = resolvedMentions,
+                                                entityType = "reply",
+                                                entityId = post.id,
+                                                commentId = result?.comment?.id ?: parentId,
+                                                groupId = post.groupId,
+                                                previewText = trimmedText
+                                            )
+                                        }
                                         if (result?.comment != null) {
                                             val serverComment = result.comment
                                             liveComments = liveComments.map { p ->
@@ -2112,6 +2176,8 @@ fun DiscussionsSheetDialog(
                                     }
                                 }
                                 newCommentText = ""
+                                commentSelection = androidx.compose.ui.text.TextRange(0)
+                                selectedMentionMap = emptyMap()
                                 selectedImageUri = null
                                 replyingToComment = null
                                 replyingToAuthor = null
@@ -2633,32 +2699,74 @@ fun ReelCommentsBottomSheetDialog(
                             )
                         }
 
+                        // @Mention autocomplete for Reel comments
+                        var reelCommentSel by remember { mutableStateOf(androidx.compose.ui.text.TextRange(newCommentText.length)) }
+                        val reelFieldVal = remember(newCommentText, reelCommentSel) {
+                            val s = reelCommentSel.start.coerceIn(0, newCommentText.length)
+                            val e = reelCommentSel.end.coerceIn(0, newCommentText.length)
+                            androidx.compose.ui.text.input.TextFieldValue(
+                                text = newCommentText,
+                                selection = androidx.compose.ui.text.TextRange(s, e)
+                            )
+                        }
+                        val reelActiveMention = remember(reelFieldVal.text, reelFieldVal.selection.end) {
+                            com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                                reelFieldVal.text,
+                                reelFieldVal.selection.end
+                            )
+                        }
+                        val reelAccent = AppColors.primaryBlue
+                        val reelVisualTransformation = remember(reelAccent) {
+                            SocialTextVisualTransformation(reelAccent)
+                        }
+
                         // Text field
-                        OutlinedTextField(
-                            value = newCommentText,
-                            onValueChange = { newCommentText = it },
-                            placeholder = {
-                                Text(
-                                    text = if (replyingToAuthor != null) "Reply to $replyingToAuthor..." else "Comment as ${currentUser.name.split(" ").firstOrNull() ?: "you"}...",
-                                    color = AppColors.textMuted,
-                                    fontSize = 14.sp
-                                )
-                            },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = AppColors.bgInput,
-                                unfocusedContainerColor = AppColors.bgInput,
-                                focusedTextColor = AppColors.textPrimary,
-                                unfocusedTextColor = AppColors.textPrimary,
-                                focusedBorderColor = AppColors.primaryBlue,
-                                unfocusedBorderColor = AppColors.border
-                            ),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(commentInputFocusRequester)
-                                .padding(horizontal = 4.dp),
-                            singleLine = true
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            MentionAutocompletePanel(
+                                activeMention = reelActiveMention,
+                                onSelectUser = { user ->
+                                    val token = reelActiveMention ?: return@MentionAutocompletePanel
+                                    val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                                        reelFieldVal.text,
+                                        token,
+                                        user
+                                    )
+                                    newCommentText = updatedText
+                                    reelCommentSel = androidx.compose.ui.text.TextRange(newCursor)
+                                },
+                                modifier = Modifier.padding(bottom = 6.dp),
+                                maxHeightDp = 170
+                            )
+                            OutlinedTextField(
+                                value = reelFieldVal,
+                                onValueChange = { updated ->
+                                    newCommentText = updated.text
+                                    reelCommentSel = updated.selection
+                                },
+                                visualTransformation = reelVisualTransformation,
+                                placeholder = {
+                                    Text(
+                                        text = if (replyingToAuthor != null) "Reply to $replyingToAuthor..." else "Comment as ${currentUser.name.split(" ").firstOrNull() ?: "you"}...",
+                                        color = AppColors.textMuted,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = AppColors.bgInput,
+                                    unfocusedContainerColor = AppColors.bgInput,
+                                    focusedTextColor = AppColors.textPrimary,
+                                    unfocusedTextColor = AppColors.textPrimary,
+                                    focusedBorderColor = AppColors.primaryBlue,
+                                    unfocusedBorderColor = AppColors.border
+                                ),
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(commentInputFocusRequester)
+                                    .padding(horizontal = 4.dp),
+                                singleLine = true
+                            )
+                        }
 
                         // Send Button
                         val canSend = newCommentText.isNotBlank() || selectedImageUri != null
@@ -3339,33 +3447,75 @@ fun StoryCommentsBottomSheetDialog(
                                 )
                             }
 
+                            // @Mention autocomplete for Story comments
+                            var storyCommentSel by remember { mutableStateOf(androidx.compose.ui.text.TextRange(newCommentText.length)) }
+                            val storyFieldVal = remember(newCommentText, storyCommentSel) {
+                                val s = storyCommentSel.start.coerceIn(0, newCommentText.length)
+                                val e = storyCommentSel.end.coerceIn(0, newCommentText.length)
+                                androidx.compose.ui.text.input.TextFieldValue(
+                                    text = newCommentText,
+                                    selection = androidx.compose.ui.text.TextRange(s, e)
+                                )
+                            }
+                            val storyActiveMention = remember(storyFieldVal.text, storyFieldVal.selection.end) {
+                                com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                                    storyFieldVal.text,
+                                    storyFieldVal.selection.end
+                                )
+                            }
+                            val storyAccent = AppColors.primaryBlue
+                            val storyVisualTransformation = remember(storyAccent) {
+                                SocialTextVisualTransformation(storyAccent)
+                            }
+
                             // Text field
-                            OutlinedTextField(
-                                value = newCommentText,
-                                onValueChange = { newCommentText = it },
-                                placeholder = {
-                                    Text(
-                                        text = if (replyingToAuthor != null) "Reply to $replyingToAuthor..." else "Comment as ${currentUser.name.split(" ").firstOrNull() ?: "you"}...",
-                                        color = AppColors.textMuted,
-                                        fontSize = 14.sp
-                                    )
-                                },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = AppColors.bgInput,
-                                    unfocusedContainerColor = AppColors.bgInput,
-                                    focusedTextColor = AppColors.textPrimary,
-                                    unfocusedTextColor = AppColors.textPrimary,
-                                    focusedBorderColor = AppColors.primaryBlue,
-                                    unfocusedBorderColor = AppColors.border
-                                ),
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(commentInputFocusRequester)
-                                    .padding(horizontal = 4.dp)
-                                    .testTag("story_comment_input"),
-                                singleLine = true
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                MentionAutocompletePanel(
+                                    activeMention = storyActiveMention,
+                                    onSelectUser = { user ->
+                                        val token = storyActiveMention ?: return@MentionAutocompletePanel
+                                        val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                                            storyFieldVal.text,
+                                            token,
+                                            user
+                                        )
+                                        newCommentText = updatedText
+                                        storyCommentSel = androidx.compose.ui.text.TextRange(newCursor)
+                                    },
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                    maxHeightDp = 170
+                                )
+                                OutlinedTextField(
+                                    value = storyFieldVal,
+                                    onValueChange = { updated ->
+                                        newCommentText = updated.text
+                                        storyCommentSel = updated.selection
+                                    },
+                                    visualTransformation = storyVisualTransformation,
+                                    placeholder = {
+                                        Text(
+                                            text = if (replyingToAuthor != null) "Reply to $replyingToAuthor..." else "Comment as ${currentUser.name.split(" ").firstOrNull() ?: "you"}...",
+                                            color = AppColors.textMuted,
+                                            fontSize = 14.sp
+                                        )
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = AppColors.bgInput,
+                                        unfocusedContainerColor = AppColors.bgInput,
+                                        focusedTextColor = AppColors.textPrimary,
+                                        unfocusedTextColor = AppColors.textPrimary,
+                                        focusedBorderColor = AppColors.primaryBlue,
+                                        unfocusedBorderColor = AppColors.border
+                                    ),
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(commentInputFocusRequester)
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("story_comment_input"),
+                                    singleLine = true
+                                )
+                            }
 
                             // Send Button
                             val canSend = newCommentText.isNotBlank() || selectedImageUri != null
@@ -3584,10 +3734,11 @@ private fun CommentItemRow(
 
                         if (comment.text.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(
+                            SocialRichText(
                                 text = comment.text,
                                 fontSize = 20.sp,
                                 color = AppColors.textBody,
+                                accentColor = AppColors.primaryBlue,
                                 lineHeight = 26.sp
                             )
                         }
@@ -4057,10 +4208,11 @@ private fun CompactReplyItem(
                             verticalAlignment = Alignment.Bottom,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
+                            SocialRichText(
                                 text = cleanText,
                                 fontSize = 20.sp,
                                 color = AppColors.textBody,
+                                accentColor = AppColors.primaryBlue,
                                 lineHeight = 26.sp,
                                 maxLines = if (isTextExpanded) Int.MAX_VALUE else 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -4069,6 +4221,9 @@ private fun CompactReplyItem(
                                         hasOverflow = true
                                     }
                                 },
+                                onPlainTextClick = if (isLongReply) {
+                                    { isTextExpanded = !isTextExpanded }
+                                } else null,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
 

@@ -501,6 +501,10 @@ object GroupsApiService {
                 if (series != null) put("series", series)
                 if (episode != null) put("episode", episode)
                 if (duration != null) put("duration", duration)
+                val extractedHashtags = SocialEntityParser.extractHashtags(content)
+                if (extractedHashtags.isNotEmpty()) {
+                    put("hashtags", JSONArray(extractedHashtags))
+                }
             }
 
             OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }

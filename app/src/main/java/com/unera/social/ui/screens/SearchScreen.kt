@@ -144,6 +144,7 @@ fun SearchScreen(
     onBack: () -> Unit,
     users: List<User> = emptyList(),
     posts: List<Post> = emptyList(),
+    groupPosts: List<GroupPost> = emptyList(),
     reels: List<Reel> = emptyList(),
     groups: List<Group> = emptyList(),
     marketplaceItems: List<Product> = emptyList(),
@@ -151,6 +152,7 @@ fun SearchScreen(
     isGuest: Boolean = false,
     onRequestAuth: () -> Unit = {},
     onProfileClick: (Long) -> Unit,
+    onHashtagClick: ((String) -> Unit)? = null,
     onOpenGroup: ((Long) -> Unit)? = null,
     onFollow: ((Long) -> Unit)? = null,
     followingIds: Set<Long> = emptySet(),
@@ -179,6 +181,8 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val socialActions = com.unera.social.ui.components.LocalSocialTextActions.current
+    val resolvedOnHashtagClick: (String) -> Unit = onHashtagClick ?: socialActions.onHashtagClick
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -245,20 +249,59 @@ fun SearchScreen(
         saveRecentSearches(emptyList())
     }
 
-    val trimmedQuery = query.trim().lowercase()
+    val rawTrimmed = query.trim()
+    val trimmedQuery = rawTrimmed.lowercase()
+    val isHashtagQuery = rawTrimmed.startsWith("#")
+    val isMentionQuery = rawTrimmed.startsWith("@")
+    val cleanEntityNeedle = remember(rawTrimmed) {
+        rawTrimmed.removePrefix("#").removePrefix("@").trim().lowercase()
+    }
+    val normalizedHashtagNeedle = remember(rawTrimmed) {
+        com.unera.social.data.SocialEntityParser.normalizeHashtag(rawTrimmed)
+    }
 
-    val filteredUsers = remember(users, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
-        else users.filter { u ->
-            u.name.lowercase().contains(trimmedQuery) ||
-                u.username.lowercase().contains(trimmedQuery) ||
-                u.bio.lowercase().contains(trimmedQuery) ||
-                u.location.lowercase().contains(trimmedQuery)
+    // Debounced live user search for @username and people discovery
+    var remoteSearchedUsers by remember { mutableStateOf<List<User>>(emptyList()) }
+    LaunchedEffect(cleanEntityNeedle, isHashtagQuery) {
+        if (cleanEntityNeedle.length >= 2 && !isHashtagQuery) {
+            kotlinx.coroutines.delay(250L)
+            try {
+                remoteSearchedUsers = socialActions.searchUsersForMention(cleanEntityNeedle)
+            } catch (_: Exception) {}
+        } else {
+            remoteSearchedUsers = emptyList()
         }
     }
 
-    val filteredGroups = remember(groups, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
+    val searchableUsers = remember(users, remoteSearchedUsers) {
+        (users + remoteSearchedUsers).distinctBy { it.id }
+    }
+
+    val filteredUsers = remember(searchableUsers, trimmedQuery, cleanEntityNeedle, isHashtagQuery, isMentionQuery) {
+        if (trimmedQuery.isBlank() || isHashtagQuery) emptyList()
+        else {
+            val needle = if (isMentionQuery) cleanEntityNeedle else trimmedQuery
+            if (needle.isBlank()) searchableUsers.take(10)
+            else searchableUsers.filter { u ->
+                val handle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(u).lowercase()
+                u.username.lowercase().removePrefix("@").contains(needle) ||
+                    handle.contains(needle) ||
+                    u.name.lowercase().contains(needle) ||
+                    (!isMentionQuery && (u.bio.lowercase().contains(needle) || u.location.lowercase().contains(needle)))
+            }.sortedWith(
+                compareByDescending<User> {
+                    val h = com.unera.social.data.SocialEntityParser.resolveMentionHandle(it).lowercase()
+                    h == needle || it.username.lowercase().removePrefix("@") == needle
+                }.thenByDescending {
+                    val h = com.unera.social.data.SocialEntityParser.resolveMentionHandle(it).lowercase()
+                    h.startsWith(needle) || it.name.lowercase().startsWith(needle)
+                }
+            )
+        }
+    }
+
+    val filteredGroups = remember(groups, trimmedQuery, isHashtagQuery, isMentionQuery) {
+        if (trimmedQuery.isBlank() || isHashtagQuery || isMentionQuery) emptyList()
         else groups.filter { g ->
             g.name.lowercase().contains(trimmedQuery) ||
                 g.description.lowercase().contains(trimmedQuery) ||
@@ -266,24 +309,98 @@ fun SearchScreen(
         }
     }
 
-    val filteredPosts = remember(posts, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
-        else posts.filter { p ->
-            p.content.lowercase().contains(trimmedQuery) ||
-                p.author.name.lowercase().contains(trimmedQuery) ||
-                p.author.username.lowercase().contains(trimmedQuery) ||
-                (p.groupName?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.jobTitle?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.company?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.product?.title?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.event?.title?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.song?.title?.lowercase()?.contains(trimmedQuery) == true) ||
-                (p.sharedPost?.content?.lowercase()?.contains(trimmedQuery) == true)
+    val groupPostsByGroup = remember(groupPosts) { groupPosts.groupBy { it.groupId } }
+
+    // Dynamic real hashtags aggregated from real public posts, accessible group posts, and discussions
+    val allRealHashtags = remember(posts, groupPostsByGroup, groups, currentUser.id) {
+        com.unera.social.data.SocialEntityParser.buildHashtagSummaries(
+            posts = posts,
+            groupPostsByGroup = groupPostsByGroup,
+            groups = groups,
+            currentUserId = currentUser.id
+        )
+    }
+
+    val filteredHashtags = remember(allRealHashtags, trimmedQuery, cleanEntityNeedle, isHashtagQuery, isMentionQuery) {
+        if (trimmedQuery.isBlank() || isMentionQuery) emptyList()
+        else {
+            val needle = cleanEntityNeedle
+            if (needle.isBlank() && isHashtagQuery) {
+                allRealHashtags.take(10)
+            } else {
+                allRealHashtags.filter { it.canonicalTag.contains(needle) }
+            }
         }
     }
 
-    val filteredReels = remember(reels, trimmedQuery) {
+    // If user explicitly types a valid #hashtag (e.g. #GPT) not yet in cached feed, still offer direct topic exploration
+    val directExploreHashtag = remember(isHashtagQuery, normalizedHashtagNeedle, filteredHashtags, rawTrimmed) {
+        if (isHashtagQuery && normalizedHashtagNeedle.isNotBlank() && filteredHashtags.none { it.canonicalTag == normalizedHashtagNeedle }) {
+            com.unera.social.data.HashtagSummary(
+                canonicalTag = normalizedHashtagNeedle,
+                displayTag = rawTrimmed.removePrefix("#").trim(),
+                postsCount = 0,
+                discussionsCount = 0,
+                totalEngagement = 0
+            )
+        } else null
+    }
+
+    val filteredPosts = remember(posts, groupPosts, groups, currentUser.id, trimmedQuery, cleanEntityNeedle, isHashtagQuery, isMentionQuery, normalizedHashtagNeedle) {
         if (trimmedQuery.isBlank()) emptyList()
+        else {
+            val accessibleFeed = posts.filter { p ->
+                com.unera.social.data.SocialEntityParser.isPostPubliclyAccessible(
+                    post = p,
+                    currentUserId = currentUser.id,
+                    groups = groups
+                )
+            }
+            val accessibleGroupFeed = groupPosts.mapNotNull { gp ->
+                val group = groups.firstOrNull { it.id == gp.groupId } ?: return@mapNotNull null
+                if (group.isPrivate && !group.isMember) return@mapNotNull null
+                com.unera.social.data.SocialEntityParser.groupPostToFeedPost(gp, group)
+            }
+            val pool = (accessibleFeed + accessibleGroupFeed).distinctBy { "${it.postType}:${it.id}" }
+
+            pool.filter { p ->
+                when {
+                    isHashtagQuery -> {
+                        if (normalizedHashtagNeedle.isNotBlank()) {
+                            com.unera.social.data.SocialEntityParser.containsHashtag(p.content, normalizedHashtagNeedle) ||
+                                com.unera.social.data.SocialEntityParser.containsHashtag(p.sharedPost?.content, normalizedHashtagNeedle)
+                        } else {
+                            p.content.lowercase().contains("#")
+                        }
+                    }
+                    isMentionQuery -> {
+                        val needle = cleanEntityNeedle
+                        if (needle.isBlank()) false
+                        else {
+                            com.unera.social.data.SocialEntityParser.extractMentionUsernames(p.content).any { it.contains(needle) } ||
+                                p.author.username.lowercase().removePrefix("@").contains(needle) ||
+                                p.author.name.lowercase().contains(needle)
+                        }
+                    }
+                    else -> {
+                        p.content.lowercase().contains(trimmedQuery) ||
+                            p.author.name.lowercase().contains(trimmedQuery) ||
+                            p.author.username.lowercase().contains(trimmedQuery) ||
+                            (p.groupName?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.jobTitle?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.company?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.product?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.event?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.song?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                            (p.sharedPost?.content?.lowercase()?.contains(trimmedQuery) == true)
+                    }
+                }
+            }
+        }
+    }
+
+    val filteredReels = remember(reels, trimmedQuery, isHashtagQuery, isMentionQuery) {
+        if (trimmedQuery.isBlank() || isHashtagQuery || isMentionQuery) emptyList()
         else reels.filter { r ->
             r.caption.lowercase().contains(trimmedQuery) ||
                 r.musicTitle.lowercase().contains(trimmedQuery) ||
@@ -291,8 +408,8 @@ fun SearchScreen(
         }
     }
 
-    val filteredProducts = remember(marketplaceItems, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
+    val filteredProducts = remember(marketplaceItems, trimmedQuery, isHashtagQuery, isMentionQuery) {
+        if (trimmedQuery.isBlank() || isHashtagQuery || isMentionQuery) emptyList()
         else marketplaceItems.filter { p ->
             p.title.lowercase().contains(trimmedQuery) ||
                 p.description.lowercase().contains(trimmedQuery) ||
@@ -300,11 +417,31 @@ fun SearchScreen(
         }
     }
 
-    val totalResults = filteredUsers.size +
+    val allMatchedHashtags = remember(filteredHashtags, directExploreHashtag) {
+        if (directExploreHashtag != null) listOf(directExploreHashtag) + filteredHashtags else filteredHashtags
+    }
+
+    val totalResults = allMatchedHashtags.size +
+        filteredUsers.size +
         filteredGroups.size +
         filteredPosts.size +
         filteredReels.size +
         filteredProducts.size
+
+    val handleSelectHashtag: (com.unera.social.data.HashtagSummary) -> Unit = { summary ->
+        val label = "#${summary.displayTag}"
+        recordSearch(
+            label,
+            "hashtag",
+            null,
+            label,
+            if (summary.totalCount > 0) "${summary.totalCount} ${if (summary.totalCount == 1) "post" else "posts"}" else "Explore hashtag",
+            null
+        )
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        resolvedOnHashtagClick(summary.displayTag)
+    }
 
     val handleSelectUser: (User) -> Unit = { user ->
         recordSearch(
@@ -344,6 +481,11 @@ fun SearchScreen(
 
     val handleRecentClick: (RecentSearchItem) -> Unit = { item ->
         when (item.type) {
+            "hashtag" -> {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                resolvedOnHashtagClick(item.query.removePrefix("#"))
+            }
             "user" -> {
                 if (item.targetId != null) onProfileClick(item.targetId)
                 else query = item.query
@@ -423,9 +565,9 @@ fun SearchScreen(
                             ) {
                                 if (query.isEmpty()) {
                                     Text(
-                                        text = "Search Feathered...",
+                                        text = "Search people, #hashtags, @users, posts...",
                                         color = AppColors.textMuted,
-                                        fontSize = 16.sp,
+                                        fontSize = 15.5.sp,
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Normal,
                                         maxLines = 1,
@@ -510,6 +652,15 @@ fun SearchScreen(
                                     isSelected = activeTab == "all",
                                     onClick = { activeTab = "all" }
                                 )
+                            }
+                            if (allMatchedHashtags.isNotEmpty() || isHashtagQuery) {
+                                item {
+                                    SearchFilterTab(
+                                        label = "Hashtags (${allMatchedHashtags.size})",
+                                        isSelected = activeTab == "hashtags",
+                                        onClick = { activeTab = "hashtags" }
+                                    )
+                                }
                             }
                             item {
                                 SearchFilterTab(
@@ -627,6 +778,7 @@ fun SearchScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         val icon = when (item.type) {
+                                            "hashtag" -> Icons.Default.Tag
                                             "user" -> Icons.Default.Person
                                             "group" -> Icons.Default.Groups
                                             "reel" -> Icons.Default.PlayArrow
@@ -635,7 +787,7 @@ fun SearchScreen(
                                         Icon(
                                             imageVector = icon,
                                             contentDescription = null,
-                                            tint = AppColors.textSecondary,
+                                            tint = if (item.type == "hashtag") AppColors.primaryBlue else AppColors.textSecondary,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -721,6 +873,34 @@ fun SearchScreen(
                         }
                     }
 
+                    // Live Trending Hashtags from real community posts (only shown if real hashtags exist)
+                    if (allRealHashtags.isNotEmpty()) {
+                        item(key = "live_trending_hashtags") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .padding(vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Trending Hashtags",
+                                    fontSize = 16.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppColors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                )
+                                allRealHashtags.take(6).forEach { tagSummary ->
+                                    SearchHashtagRow(
+                                        summary = tagSummary,
+                                        onClick = { handleSelectHashtag(tagSummary) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "suggested_topics") {
                         Spacer(modifier = Modifier.height(8.dp))
                         Column(
@@ -789,6 +969,38 @@ fun SearchScreen(
                                     textAlign = TextAlign.Center
                                 )
                             }
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // 0. HASHTAGS (Prioritized at top when searching #hashtag or matching topics)
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "hashtags") && allMatchedHashtags.isNotEmpty()) {
+                        val displayHashtags = if (activeTab == "hashtags") allMatchedHashtags else allMatchedHashtags.take(4)
+
+                        item(key = "section_hashtags_header") {
+                            SearchSectionHeader(
+                                title = "Hashtags",
+                                count = allMatchedHashtags.size,
+                                showSeeAll = activeTab == "all" && allMatchedHashtags.size > 4,
+                                onSeeAll = { activeTab = "hashtags" }
+                            )
+                        }
+
+                        items(displayHashtags, key = { "search_hashtag_${it.canonicalTag}" }) { tagSummary ->
+                            SearchHashtagRow(
+                                summary = tagSummary,
+                                onClick = { handleSelectHashtag(tagSummary) }
+                            )
+                        }
+
+                        item(key = "section_hashtags_divider") {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .background(AppColors.bgScreen)
+                            )
                         }
                     }
 
@@ -1556,3 +1768,76 @@ private fun OptInFlowRowWrapper(
         }
     }
 }
+
+@Composable
+private fun SearchHashtagRow(
+    summary: com.unera.social.data.HashtagSummary,
+    onClick: () -> Unit
+) {
+    val countLabel = when {
+        summary.postsCount > 0 && summary.discussionsCount > 0 ->
+            "${summary.postsCount} ${if (summary.postsCount == 1) "post" else "posts"} · ${summary.discussionsCount} ${if (summary.discussionsCount == 1) "discussion" else "discussions"}"
+        summary.postsCount > 0 ->
+            "${summary.postsCount} ${if (summary.postsCount == 1) "post" else "posts"}"
+        summary.discussionsCount > 0 ->
+            "${summary.discussionsCount} ${if (summary.discussionsCount == 1) "discussion" else "discussions"}"
+        else -> "Explore #${summary.displayTag} posts"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppColors.bgCard)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("search_hashtag_row_${summary.canonicalTag}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(AppColors.primaryBlue.copy(alpha = 0.13f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tag,
+                contentDescription = null,
+                tint = AppColors.primaryBlue,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "#${summary.displayTag}",
+                fontSize = 16.5.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = AppColors.primaryBlue,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = countLabel,
+                fontSize = 13.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                color = AppColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Icon(
+            imageVector = Icons.Default.ChevronRight,
+            contentDescription = "Open hashtag",
+            tint = AppColors.textMuted,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+

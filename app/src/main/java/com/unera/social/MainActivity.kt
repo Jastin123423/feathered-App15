@@ -206,9 +206,30 @@ fun FeatheredApp(
         }
     }
 
+    val allKnownUsers = remember(
+        uiState.currentUser,
+        uiState.users,
+        uiState.discoverProfiles,
+        uiState.peopleYouMayKnow,
+        uiState.followingUsers,
+        uiState.posts,
+        uiState.groupPosts
+    ) {
+        viewModel.getAllKnownUsers()
+    }
+    val socialTextActions = remember(allKnownUsers, viewModel) {
+        com.unera.social.ui.components.SocialTextActions(
+            knownUsers = allKnownUsers,
+            onHashtagClick = { tag -> viewModel.openHashtag(tag) },
+            onMentionClick = { username, userId -> viewModel.openMentionedUserProfile(username, userId) },
+            searchUsersForMention = { q -> viewModel.searchUsersForMention(q) }
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(
-            LocalSmartNavigationController provides viewModel.navigationController
+            LocalSmartNavigationController provides viewModel.navigationController,
+            com.unera.social.ui.components.LocalSocialTextActions provides socialTextActions
         ) {
         ProvideScrollRestoration(controller = scrollRestorationController) {
         ScrollRestoration(
@@ -251,6 +272,7 @@ fun FeatheredApp(
         topBar = {
             val hasCustomTopBar = uiState.showSearchDialog || uiState.currentScreen in listOf(
                 Screen.SEARCH,
+                Screen.HASHTAG,
                 Screen.TERMS,
                 Screen.MARKETPLACE,
                 Screen.DISCOVER_PEOPLE,
@@ -1010,6 +1032,67 @@ fun FeatheredApp(
                 Screen.SEARCH -> {
                     // Full page handled in outer branch
                 }
+                Screen.HASHTAG -> {
+                    HashtagScreen(
+                        displayTag = uiState.activeHashtagDisplay.ifBlank { uiState.activeHashtag },
+                        canonicalTag = uiState.activeHashtag,
+                        posts = uiState.hashtagPosts,
+                        discussions = uiState.hashtagDiscussions,
+                        activeSort = uiState.hashtagSort,
+                        isLoading = uiState.isHashtagLoading,
+                        isLoadingMore = uiState.isLoadingMoreHashtagPosts,
+                        hasMore = uiState.hasMoreHashtagPosts,
+                        errorMessage = uiState.hashtagError,
+                        currentUser = uiState.currentUser,
+                        isGuest = uiState.isGuest,
+                        savedPostIds = uiState.savedPostIds,
+                        followingIds = uiState.followingUsers.map { it.id }.toSet(),
+                        pushedPosts = uiState.pushedPosts,
+                        onBack = { viewModel.navigateBack() },
+                        onSelectSort = { sort -> viewModel.setHashtagSort(sort) },
+                        onLoadMore = { viewModel.loadMoreHashtagPosts() },
+                        onRetry = { viewModel.openHashtag(uiState.activeHashtagDisplay.ifBlank { uiState.activeHashtag }) },
+                        onRequestAuth = { viewModel.openAuth("login") },
+                        onLikePost = { viewModel.toggleLikePost(it) },
+                        onReactPost = { postId, reaction -> viewModel.reactToPost(postId, reaction) },
+                        onCommentPost = { post -> viewModel.setSelectedPostForComments(post) },
+                        onSharePost = { postId -> viewModel.sharePost(postId) },
+                        onSavePost = { postId -> viewModel.toggleSavePost(postId) },
+                        onProfileClick = { userId -> viewModel.openUserProfileById(userId) },
+                        onFollow = { userId -> viewModel.toggleFollowUser(userId) },
+                        onOpenGroup = { groupId ->
+                            viewModel.setActiveGroupId(groupId)
+                            viewModel.setScreen(Screen.GROUPS)
+                        },
+                        onOpenProduct = { product -> viewModel.setSelectedProductForDetail(product) },
+                        onOpenEvent = { _ -> viewModel.setScreen(Screen.EVENTS) },
+                        onPlayMusic = { song ->
+                            val track = com.unera.social.model.AudioTrack(
+                                id = song.id,
+                                title = song.title,
+                                artist = song.artist,
+                                url = song.audioUrl,
+                                cover = song.cover,
+                                duration = song.durationSeconds,
+                                uploaderId = song.uploaderId,
+                                type = "music",
+                                isVerified = song.isVerified,
+                                likesCount = song.stats.likes
+                            )
+                            viewModel.playTrack(track)
+                        },
+                        onOpenVideoPost = { videoPost -> viewModel.openVideoReel(videoPost) },
+                        onStoryClick = { story -> viewModel.setSelectedStory(story) },
+                        onDeletePost = { viewModel.deletePost(it) },
+                        onEditPost = { id, text -> viewModel.editPost(id, text) },
+                        onHidePost = { viewModel.hidePost(it) },
+                        onReportPost = { id, reason -> viewModel.reportPost(id, reason) },
+                        onPushMore = { viewModel.pushMore(it) },
+                        onLikeComment = { postId, commentId -> viewModel.likeComment(postId, commentId) },
+                        onRsvpEvent = { id, target, prev -> viewModel.rsvpEvent(id, target, prev) },
+                        modifier = screenModifier
+                    )
+                }
                 Screen.TERMS -> {
                     TermsOfServiceScreen(
                         onBack = { viewModel.setScreen(Screen.SETTINGS) },
@@ -1069,8 +1152,9 @@ fun FeatheredApp(
                             viewModel.navigateBack()
                         }
                     },
-                    users = (uiState.users + uiState.peopleYouMayKnow + uiState.discoverProfiles).distinctBy { it.id },
+                    users = allKnownUsers,
                     posts = uiState.posts,
+                    groupPosts = uiState.groupPosts,
                     reels = uiState.reels,
                     groups = (uiState.groups + uiState.groupSuggestions).distinctBy { it.id },
                     marketplaceItems = uiState.products,
@@ -1080,6 +1164,9 @@ fun FeatheredApp(
                     onProfileClick = { userId ->
                         viewModel.setShowSearchDialog(false)
                         viewModel.openUserProfileById(userId)
+                    },
+                    onHashtagClick = { tag ->
+                        viewModel.openHashtag(tag)
                     },
                     onOpenGroup = { groupId ->
                         viewModel.setShowSearchDialog(false)
@@ -1156,7 +1243,7 @@ fun FeatheredApp(
         val context = androidx.compose.ui.platform.LocalContext.current
         CreatePostModal(
             currentUser = uiState.currentUser,
-            allUsers = uiState.users,
+            allUsers = allKnownUsers,
             initialOpenPicker = uiState.createPostInitialPicker,
             onDismiss = { viewModel.setShowCreatePostDialog(false) },
             onSubmit = { content, mediaUrl, mediaUrls, feeling, location, background, taggedUsers, mediaType ->
@@ -1187,7 +1274,7 @@ fun FeatheredApp(
             post = selectedPost,
             currentUser = uiState.currentUser,
             isFollowing = selectedPost.author.isFollowing,
-            allUsers = uiState.users,
+            allUsers = allKnownUsers,
             postTarget = uiState.notificationPostTarget,
             onFollowToggle = {
                 viewModel.toggleFollowUser(selectedPost.author.id)
@@ -1380,29 +1467,40 @@ fun FeatheredApp(
         )
     }
 
-    // Story Viewer Dialog (matching Web StoryViewer in Storypage)
+    // Story Viewer Dialog (grouped by author so all stories from one user play sequentially)
+    val isStoryViewerOpen = uiState.selectedStory != null
+    val storySessionAuthorOrder = remember(isStoryViewerOpen) {
+        if (isStoryViewerOpen) {
+            groupStoriesByAuthor(uiState.stories, uiState.currentUser.id).map { it.authorKey }
+        } else emptyList()
+    }
     uiState.selectedStory?.let { currentStory ->
+        val orderedStories = remember(uiState.stories, uiState.currentUser.id, storySessionAuthorOrder) {
+            val grouped = groupStoriesByAuthor(uiState.stories, uiState.currentUser.id)
+            val orderIndex = storySessionAuthorOrder.withIndex().associate { it.value to it.index }
+            grouped
+                .sortedBy { orderIndex[it.authorKey] ?: Int.MAX_VALUE }
+                .flatMap { it.stories }
+        }
         val isAuthorFollowing = uiState.users.find { it.id == currentStory.author.id }?.isFollowing
             ?: currentStory.author.isFollowing
         StoryViewerDialog(
             story = currentStory,
-            allStories = uiState.stories,
+            allStories = orderedStories,
             currentUser = uiState.currentUser,
             onClose = { viewModel.setSelectedStory(null) },
             onNextStory = {
-                val stories = uiState.stories
-                val idx = stories.indexOfFirst { it.id == currentStory.id }
-                if (idx in 0 until stories.size - 1) {
-                    viewModel.setSelectedStory(stories[idx + 1])
+                val idx = orderedStories.indexOfFirst { it.id == currentStory.id }
+                if (idx in 0 until orderedStories.size - 1) {
+                    viewModel.setSelectedStory(orderedStories[idx + 1])
                 } else {
                     viewModel.setSelectedStory(null)
                 }
             },
             onPrevStory = {
-                val stories = uiState.stories
-                val idx = stories.indexOfFirst { it.id == currentStory.id }
+                val idx = orderedStories.indexOfFirst { it.id == currentStory.id }
                 if (idx > 0) {
-                    viewModel.setSelectedStory(stories[idx - 1])
+                    viewModel.setSelectedStory(orderedStories[idx - 1])
                 } else {
                     viewModel.setSelectedStory(null)
                 }

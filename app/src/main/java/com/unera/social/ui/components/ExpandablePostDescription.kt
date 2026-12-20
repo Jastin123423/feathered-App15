@@ -101,19 +101,6 @@ fun ExpandablePostDescription(
                 .background(
                     if (showCopyMenu) accentColor.copy(alpha = 0.12f) else Color.Transparent
                 )
-                .combinedClickable(
-                    onClick = {
-                        if (isExpandable) {
-                            isExpanded = !isExpanded
-                        }
-                    },
-                    onLongClick = {
-                        if (isFullyOpen) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showCopyMenu = true
-                        }
-                    }
-                )
                 .animateContentSize(
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -128,21 +115,45 @@ fun ExpandablePostDescription(
                     if (testTagPrefix != null) base.testTag("${testTagPrefix}_description") else base
                 }
         ) {
-            Text(
+            SocialRichText(
                 text = if (isFullyOpen) cleanText else truncatedText,
                 fontSize = fontSize,
                 lineHeight = lineHeight,
-                letterSpacing = (-0.1).sp,
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.Medium,
-                color = AppColors.textBody
+                highlightWeight = FontWeight.SemiBold,
+                color = AppColors.textBody,
+                accentColor = accentColor,
+                style = androidx.compose.ui.text.TextStyle(letterSpacing = (-0.1).sp),
+                onPlainTextClick = {
+                    if (isExpandable) {
+                        isExpanded = !isExpanded
+                    }
+                },
+                onLongPress = {
+                    if (isFullyOpen) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showCopyMenu = true
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
             )
 
             if (isExpandable) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(vertical = 2.dp)
+                    modifier = Modifier
+                        .combinedClickable(
+                            onClick = { isExpanded = !isExpanded },
+                            onLongClick = {
+                                if (isFullyOpen) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showCopyMenu = true
+                                }
+                            }
+                        )
+                        .padding(vertical = 2.dp)
                 ) {
                     Text(
                         text = if (isExpanded) "See Less" else "See More",

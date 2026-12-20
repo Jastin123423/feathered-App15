@@ -140,6 +140,96 @@ object PostsApiService {
     }
 
     /**
+     * Fetch paginated public posts matching a canonical hashtag (e.g. "gpt", "technology").
+     * Queries backend hashtag endpoint when available and falls back to paginated /api/posts & /api/feeds
+     * filtered strictly by SocialEntityParser canonical hashtag match.
+     */
+    suspend fun fetchPostsByHashtag(
+        rawTag: String,
+        userId: Long? = null,
+        limit: Int = 10,
+        offset: Int = 0,
+        sort: String = "latest"
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val canonical = SocialEntityParser.normalizeHashtag(rawTag)
+        if (canonical.isBlank()) return@withContext emptyList()
+
+        val collected = mutableListOf<Post>()
+
+        fun parseListResponse(responseText: String) {
+            if (responseText.startsWith("[")) {
+                val arr = JSONArray(responseText)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    (parseFeedItemToPost(obj) ?: parsePostJson(obj))?.let { collected.add(it) }
+                }
+            } else if (responseText.startsWith("{")) {
+                val root = JSONObject(responseText)
+                val arr = root.optJSONArray("posts")
+                    ?: root.optJSONArray("feed")
+                    ?: root.optJSONArray("data")
+                    ?: root.optJSONArray("results")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        (parseFeedItemToPost(obj) ?: parsePostJson(obj))?.let { collected.add(it) }
+                    }
+                }
+            }
+        }
+
+        // 1. Try dedicated hashtag query parameter on /api/posts
+        try {
+            val encodedTag = java.net.URLEncoder.encode(canonical, "UTF-8")
+            val encodedSort = java.net.URLEncoder.encode(sort, "UTF-8")
+            val url = URL("$BASE_URL/api/posts?hashtag=$encodedTag&limit=$limit&offset=$offset&sort=$encodedSort")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (userId != null && userId > 0) setRequestProperty("x-user-id", userId.toString())
+            }
+            if (conn.responseCode in 200..299) {
+                val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
+                parseListResponse(text)
+            }
+            conn.disconnect()
+        } catch (_: Exception) {}
+
+        // Strictly verify hashtag match so backends that ignore ?hashtag= never return unrelated posts
+        var matched = collected.filter { p ->
+            SocialEntityParser.containsHashtag(p.content, canonical) ||
+                SocialEntityParser.containsHashtag(p.sharedPost?.content, canonical)
+        }.distinctBy { "${it.postType}:${it.id}" }
+
+        // 2. If server ignored pagination/hashtag or returned empty on first page, pull a wider real slice
+        if (matched.isEmpty() && offset == 0) {
+            val fallbackFeed = fetchFeedPosts(userId = userId, limit = 100)
+            val fallbackPublic = if (fallbackFeed.size < 40) fetchPublicPosts() else emptyList()
+            matched = (fallbackFeed + fallbackPublic)
+                .distinctBy { "${it.postType}:${it.id}" }
+                .filter { p ->
+                    SocialEntityParser.containsHashtag(p.content, canonical) ||
+                        SocialEntityParser.containsHashtag(p.sharedPost?.content, canonical)
+                }
+        }
+
+        val sorted = if (sort.equals("popular", ignoreCase = true)) {
+            matched.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+        } else {
+            matched.sortedByDescending { it.id }
+        }
+
+        if (offset > 0 && sorted.size > offset) {
+            sorted.drop(offset).take(limit)
+        } else {
+            sorted.take(limit)
+        }
+    }
+
+    /**
      * Fetch user posts from api/post/by-user or api/posts/by-user (used for user profiles)
      */
     suspend fun fetchUserPosts(userId: Long, limit: Int = 50): List<Post> = withContext(Dispatchers.IO) {
@@ -361,6 +451,13 @@ object PostsApiService {
                 }
                 if (taggedUsers.isNotEmpty()) {
                     put("tagged_users", JSONArray(taggedUsers))
+                }
+                val extractedHashtags = SocialEntityParser.extractHashtags(content)
+                if (extractedHashtags.isNotEmpty()) {
+                    put("hashtags", JSONArray(extractedHashtags))
+                }
+                if (taggedUsers.isNotEmpty()) {
+                    put("mentioned_user_ids", JSONArray(taggedUsers))
                 }
             }
 

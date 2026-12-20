@@ -125,6 +125,8 @@ fun CreatePostModal(
 
     var view by remember { mutableStateOf(CreatePostView.MAIN) }
     var content by remember { mutableStateOf("") }
+    var contentSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(0)) }
+    var selectedMentionMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var mediaUrls by remember { mutableStateOf(if (!initialMediaUrl.isNullOrBlank()) listOf(initialMediaUrl) else emptyList<String>()) }
     var isVideoMedia by remember { mutableStateOf(initialOpenPicker == "video") }
     var activeBackground by remember { mutableStateOf<TextPostBackgroundTemplate?>(null) }
@@ -537,6 +539,13 @@ fun CreatePostModal(
                                     if (canPost) {
                                         val backgroundStyleValue = if (mediaUrls.isNotEmpty()) null else buildFinalBackgroundStyle()
                                         val resolvedType = if (mediaUrls.isNotEmpty()) (if (isVideoMedia) "video" else "image") else null
+                                        val mentionedIds = com.unera.social.data.SocialEntityParser.resolveMentionedUserIds(
+                                            text = content,
+                                            knownUsers = allUsers,
+                                            selectedHandleToUserId = selectedMentionMap,
+                                            excludeUserId = currentUser.id
+                                        )
+                                        val allTaggedIds = (taggedUsers.toList() + mentionedIds).distinct()
                                         onSubmit(
                                             content,
                                             mediaUrls.firstOrNull(),
@@ -544,7 +553,7 @@ fun CreatePostModal(
                                             selectedFeeling,
                                             selectedLocation,
                                             backgroundStyleValue,
-                                            taggedUsers.toList(),
+                                            allTaggedIds,
                                             resolvedType
                                         )
                                         onDismiss()
@@ -602,7 +611,7 @@ fun CreatePostModal(
                                                 text = currentUser.name,
                                                 fontFamily = InterFontFamily,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 19.sp,
+                                                fontSize = 21.sp,
                                                 color = AppColors.textPrimary
                                             )
                                             if (selectedFeeling != null) {
@@ -643,14 +652,14 @@ fun CreatePostModal(
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .background(AppColors.bgChip)
-                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .padding(horizontal = 10.dp, vertical = 4.dp)
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(Icons.Default.Public, contentDescription = null, tint = AppColors.textSecondary, modifier = Modifier.size(12.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Public", fontSize = 11.sp, color = AppColors.textPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
+                                                Icon(Icons.Default.Public, contentDescription = null, tint = AppColors.textSecondary, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text("Public", fontSize = 17.sp, color = AppColors.textPrimary, fontFamily = InterFontFamily, fontWeight = FontWeight.Medium)
                                             }
                                         }
                                     }
@@ -790,9 +799,26 @@ fun CreatePostModal(
                                             Icon(Icons.Default.Close, contentDescription = "Clear background", tint = Color.White, modifier = Modifier.size(14.dp))
                                         }
 
+                                        val bgFieldVal = remember(content, contentSelection) {
+                                            val s = contentSelection.start.coerceIn(0, content.length)
+                                            val e = contentSelection.end.coerceIn(0, content.length)
+                                            androidx.compose.ui.text.input.TextFieldValue(
+                                                text = content,
+                                                selection = androidx.compose.ui.text.TextRange(s, e)
+                                            )
+                                        }
+                                        val bgMentionAccent = if (isDarkEditorText) AppColors.primaryBlue else Color(0xFFBAE6FD)
+                                        val bgVisualTransform = remember(bgMentionAccent) {
+                                            com.unera.social.ui.components.SocialTextVisualTransformation(bgMentionAccent)
+                                        }
+
                                         OutlinedTextField(
-                                            value = content,
-                                            onValueChange = { content = it },
+                                            value = bgFieldVal,
+                                            onValueChange = { updated ->
+                                                content = updated.text
+                                                contentSelection = updated.selection
+                                            },
+                                            visualTransformation = bgVisualTransform,
                                             placeholder = {
                                                 Text(
                                                     "What's on your mind?",
@@ -835,11 +861,27 @@ fun CreatePostModal(
                                         )
                                     }
                                 } else {
-                                    // Normal text input
+                                    // Normal text input with live #hashtag and @mention accent styling
+                                    val normalFieldVal = remember(content, contentSelection) {
+                                        val s = contentSelection.start.coerceIn(0, content.length)
+                                        val e = contentSelection.end.coerceIn(0, content.length)
+                                        androidx.compose.ui.text.input.TextFieldValue(
+                                            text = content,
+                                            selection = androidx.compose.ui.text.TextRange(s, e)
+                                        )
+                                    }
+                                    val postAccent = AppColors.primaryBlue
+                                    val postVisualTransform = remember(postAccent) {
+                                        com.unera.social.ui.components.SocialTextVisualTransformation(postAccent)
+                                    }
                                     OutlinedTextField(
-                                        value = content,
-                                        onValueChange = { content = it },
-                                        placeholder = { Text("What's on your mind?", color = AppColors.textMuted, fontSize = 20.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
+                                        value = normalFieldVal,
+                                        onValueChange = { updated ->
+                                            content = updated.text
+                                            contentSelection = updated.selection
+                                        },
+                                        visualTransformation = postVisualTransform,
+                                        placeholder = { Text("What's on your mind? Use #hashtags or @mention friends...", color = AppColors.textMuted, fontSize = 19.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 14.dp)
@@ -861,6 +903,32 @@ fun CreatePostModal(
                                         )
                                     )
                                 }
+
+                                // Anchored @mention autocomplete directly beneath the post editor
+                                val activePostMention = remember(content, contentSelection.end) {
+                                    com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                                        content,
+                                        contentSelection.end.coerceIn(0, content.length)
+                                    )
+                                }
+                                com.unera.social.ui.components.MentionAutocompletePanel(
+                                    activeMention = activePostMention,
+                                    onSelectUser = { user ->
+                                        val token = activePostMention ?: return@MentionAutocompletePanel
+                                        val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                                            content,
+                                            token,
+                                            user
+                                        )
+                                        val handleKey = com.unera.social.data.SocialEntityParser.resolveMentionHandle(user).lowercase()
+                                        selectedMentionMap = selectedMentionMap + (handleKey to user.id)
+                                        taggedUsers = taggedUsers + user.id
+                                        content = updatedText
+                                        contentSelection = androidx.compose.ui.text.TextRange(newCursor)
+                                    },
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    maxHeightDp = 210
+                                )
                             }
 
                             // Attached Media Previews
@@ -1719,6 +1787,7 @@ private fun CreatePostOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1727,7 +1796,7 @@ private fun CreatePostOptionRow(
         Spacer(modifier = Modifier.width(14.dp))
         Text(
             text = label,
-            fontSize = 16.sp,
+            fontSize = 17.sp,
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
             color = AppColors.textPrimary

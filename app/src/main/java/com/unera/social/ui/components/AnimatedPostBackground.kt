@@ -2976,6 +2976,7 @@ fun TextPostBackgroundView(
         }
 
         // Content box respecting parsed alignment & position while supporting both dynamic minHeight posts and fillMaxSize stories
+        val entityAccentOnBg = if (isDarkText) Color(0xFF1877F2) else Color(0xFFBAE6FD)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2986,11 +2987,13 @@ fun TextPostBackgroundView(
                 .padding(contentPadding),
             contentAlignment = boxAlignment
         ) {
-            Text(
+            SocialRichText(
                 text = content,
                 color = effectiveTextColor,
+                accentColor = entityAccentOnBg,
                 fontSize = effectiveFontSizeSp.sp,
                 fontWeight = styling.resolvedFontWeight(),
+                highlightWeight = FontWeight.ExtraBold,
                 fontFamily = when (styling.fontStyleName.lowercase()) {
                     "serif" -> FontFamily.Serif
                     "monospace", "mono" -> FontFamily.Monospace
@@ -2998,14 +3001,17 @@ fun TextPostBackgroundView(
                     "cursive" -> FontFamily.Cursive
                     else -> InterFontFamily
                 },
-                fontStyle = if (styling.fontStyleName.equals("italic", ignoreCase = true)) {
-                    androidx.compose.ui.text.font.FontStyle.Italic
-                } else {
-                    androidx.compose.ui.text.font.FontStyle.Normal
-                },
                 textAlign = styling.alignment,
                 lineHeight = (effectiveFontSizeSp * 1.45f).sp,
-                style = androidx.compose.ui.text.TextStyle(shadow = textShadow),
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = textShadow,
+                    fontStyle = if (styling.fontStyleName.equals("italic", ignoreCase = true)) {
+                        androidx.compose.ui.text.font.FontStyle.Italic
+                    } else {
+                        androidx.compose.ui.text.font.FontStyle.Normal
+                    }
+                ),
+                onPlainTextClick = onTextClick,
                 modifier = Modifier.fillMaxWidth()
             )
         }

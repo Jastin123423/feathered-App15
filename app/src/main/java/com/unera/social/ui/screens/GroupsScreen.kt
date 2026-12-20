@@ -368,7 +368,7 @@ fun GroupsScreen(
                     )
                 }
             },
-            containerColor = AppColors.bgScreen,
+            containerColor = AppColors.bgCard,
             modifier = modifier
         ) { padding ->
             Box(
@@ -392,14 +392,14 @@ fun GroupsScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                                .background(AppColors.bgCard),
+                            contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
                             item {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 12.dp),
+                                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -416,7 +416,10 @@ fun GroupsScreen(
                                         color = AppColors.primaryBlue,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable { showSortDialog = true }
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clickable { showSortDialog = true }
+                                            .padding(horizontal = 4.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -428,10 +431,11 @@ fun GroupsScreen(
                                         fontFamily = InterFontFamily,
                                         color = AppColors.textSecondary,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                     )
                                 }
-                                items(createdByMe) { group ->
+                                items(createdByMe, key = { "created_${it.id}" }) { group ->
                                     GroupListItem(
                                         group = group,
                                         onClick = { activeGroupId = group.id }
@@ -446,10 +450,11 @@ fun GroupsScreen(
                                         fontFamily = InterFontFamily,
                                         color = AppColors.textSecondary,
                                         fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
                                     )
                                 }
-                                items(joinedByMe) { group ->
+                                items(joinedByMe, key = { "joined_${it.id}" }) { group ->
                                     GroupListItem(
                                         group = group,
                                         onClick = { activeGroupId = group.id }
@@ -462,7 +467,7 @@ fun GroupsScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 48.dp),
+                                            .padding(horizontal = 16.dp, vertical = 48.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (isGroupsLoading) {
@@ -512,8 +517,8 @@ fun GroupsScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .background(AppColors.bgCard),
+                            contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
                             item {
                                 Text(
@@ -522,7 +527,7 @@ fun GroupsScreen(
                                     color = AppColors.textPrimary,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 12.dp)
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
                                 )
                             }
 
@@ -538,7 +543,7 @@ fun GroupsScreen(
                                     }
                                 }
                             } else {
-                                items(combinedSuggestions) { group ->
+                                items(combinedSuggestions, key = { "discover_${it.id}" }) { group ->
                                     GroupListItem(
                                         group = group,
                                         onClick = { activeGroupId = group.id },
@@ -552,7 +557,7 @@ fun GroupsScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 48.dp),
+                                                .padding(horizontal = 16.dp, vertical = 48.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text("No more groups to discover right now", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 14.sp)
@@ -567,8 +572,8 @@ fun GroupsScreen(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .background(AppColors.bgCard),
+                            contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
                             item {
                                 Text(
@@ -577,18 +582,21 @@ fun GroupsScreen(
                                     color = AppColors.textPrimary,
                                     fontSize = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 12.dp)
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
                                 )
                             }
 
-                            items(groupInvites) { invite ->
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, AppColors.border),
-                                    modifier = Modifier.fillMaxWidth()
+                            items(groupInvites, key = { "invite_${it.id}" }) { invite ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("group_invite_row_${invite.id}")
                                 ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically
@@ -603,9 +611,29 @@ fun GroupsScreen(
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(invite.group.name, fontFamily = InterFontFamily, color = AppColors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                                Text("Invited by ${invite.inviter.name}", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = Color(0xFF45BD62), fontSize = 12.sp)
-                                                Text("${invite.group.membersCount} members", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary, fontSize = 12.sp)
+                                                Text(
+                                                    text = invite.group.name,
+                                                    fontFamily = InterFontFamily,
+                                                    color = AppColors.textPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 18.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Invited by ${invite.inviter.name}",
+                                                    fontFamily = InterFontFamily,
+                                                    fontWeight = FontWeight.Normal,
+                                                    color = Color(0xFF45BD62),
+                                                    fontSize = 13.sp
+                                                )
+                                                Text(
+                                                    text = "${invite.group.membersCount} members",
+                                                    fontFamily = InterFontFamily,
+                                                    fontWeight = FontWeight.Normal,
+                                                    color = AppColors.textSecondary,
+                                                    fontSize = 13.sp
+                                                )
                                             }
                                         }
 
@@ -637,6 +665,10 @@ fun GroupsScreen(
                                             }
                                         }
                                     }
+                                    HorizontalDivider(
+                                        color = AppColors.border.copy(alpha = 0.55f),
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
                                 }
                             }
 
@@ -645,7 +677,7 @@ fun GroupsScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 48.dp),
+                                            .padding(horizontal = 16.dp, vertical = 48.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -761,63 +793,67 @@ fun GroupListItem(
         else -> Icons.Default.Groups
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(AppColors.bgCard)
-            .border(1.dp, AppColors.border, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        AsyncImage(
-            model = group.profileImageUrl.ifBlank { "https://ui-avatars.com/api/?name=${group.name}" },
-            contentDescription = null,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(14.dp)),
-            contentScale = ContentScale.Crop
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = group.name,
-                    fontFamily = InterFontFamily,
-                    color = AppColors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(catIcon, contentDescription = null, tint = catColor, modifier = Modifier.size(16.dp))
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = "${group.membersCount} members • ${if (group.isPrivate) "Private" else "Public"}",
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Normal,
-                color = AppColors.textSecondary,
-                fontSize = 13.sp
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("group_flat_row_${group.id}"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = group.profileImageUrl.ifBlank { "https://ui-avatars.com/api/?name=${group.name}" },
+                contentDescription = null,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                contentScale = ContentScale.Crop
             )
-        }
-
-        if (showJoinButton && onJoinClick != null) {
-            Button(
-                onClick = onJoinClick,
-                colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                modifier = Modifier.height(44.dp)
-            ) {
-                Text("Join", fontFamily = InterFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = group.name,
+                        fontFamily = InterFontFamily,
+                        color = AppColors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(catIcon, contentDescription = null, tint = catColor, modifier = Modifier.size(16.dp))
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${group.membersCount} members • ${if (group.isPrivate) "Private" else "Public"}",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    color = AppColors.textSecondary,
+                    fontSize = 13.sp
+                )
             }
-        } else {
-            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AppColors.textMuted)
+
+            if (showJoinButton && onJoinClick != null) {
+                Button(
+                    onClick = onJoinClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.primaryBlue),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.height(44.dp)
+                ) {
+                    Text("Join", fontFamily = InterFontFamily, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            } else {
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AppColors.textMuted)
+            }
         }
+        HorizontalDivider(
+            color = AppColors.border.copy(alpha = 0.55f),
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
     }
 }
 
@@ -2507,7 +2543,7 @@ fun CategorySelectionDialog(
         BackHandler { onDismiss() }
 
         Scaffold(
-            containerColor = AppColors.bgScreen,
+            containerColor = AppColors.bgCard,
             topBar = {
                 Column(
                     modifier = Modifier
@@ -2519,27 +2555,18 @@ fun CategorySelectionDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(58.dp)
-                            .padding(horizontal = 12.dp),
+                            .padding(start = 4.dp, end = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("group_category_back_button")
                         ) {
-                            IconButton(onClick = onDismiss) {
-                                Icon(
-                                    imageVector = FeatheredIcons.BackChevron,
-                                    contentDescription = "Back",
-                                    tint = AppColors.headerIconTint
-                                )
-                            }
-                            Text(
-                                text = "Choose Group Category",
-                                fontFamily = InterFontFamily,
-                                color = AppColors.headerText,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Icon(
+                                imageVector = FeatheredIcons.BackChevron,
+                                contentDescription = "Back",
+                                tint = AppColors.headerIconTint
                             )
                         }
 
@@ -2555,13 +2582,16 @@ fun CategorySelectionDialog(
                                 disabledContentColor = if (AppColors.isLight) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.5f)
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("group_category_continue_button")
                         ) {
                             Text(
                                 text = "Continue",
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -2572,39 +2602,48 @@ fun CategorySelectionDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(AppColors.bgCard)
                     .padding(paddingValues)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 20.dp)
+                    .padding(top = 20.dp, bottom = 32.dp)
             ) {
-                // Intro header
-                Text(
-                    text = "Select a Category",
-                    fontFamily = InterFontFamily,
-                    color = AppColors.textPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Choose the category that best describes your group's mission. This configures specialized tools, custom post formats, and features for your community.",
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    color = AppColors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(color = AppColors.border)
+                // Intro header directly on flat page
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Text(
+                        text = "Select a Category",
+                        fontFamily = InterFontFamily,
+                        color = AppColors.textPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Choose the category that best describes your group's mission. This configures specialized tools, custom post formats, and features for your community.",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        color = AppColors.textSecondary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
+                    )
+                }
 
-                // Flat categories list
+                Spacer(modifier = Modifier.height(18.dp))
+                HorizontalDivider(color = AppColors.border.copy(alpha = 0.65f))
+
+                // Seamless flat categories directly on the page (no containers)
                 GROUP_CATEGORIES.forEach { category ->
                     val isSelected = selectedId == category.id
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { selectedId = category.id }
-                            .background(if (isSelected) AppColors.bgBlueTint else AppColors.bgCard)
-                            .padding(vertical = 16.dp, horizontal = 12.dp)
+                            .background(if (isSelected) AppColors.bgBlueTint else Color.Transparent)
+                            .padding(horizontal = 16.dp, vertical = 18.dp)
+                            .testTag("group_category_option_${category.id}")
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2614,8 +2653,8 @@ fun CategorySelectionDialog(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(category.color.copy(alpha = 0.15f)),
+                                    .clip(CircleShape)
+                                    .background(category.color.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -2636,9 +2675,14 @@ fun CategorySelectionDialog(
                                         text = category.label,
                                         fontFamily = InterFontFamily,
                                         color = AppColors.textPrimary,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontSize = 17.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+
+                                    Spacer(modifier = Modifier.width(8.dp))
 
                                     // Selection circle checkmark
                                     Box(
@@ -2670,41 +2714,26 @@ fun CategorySelectionDialog(
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Normal,
                                     color = AppColors.textSecondary,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 19.sp
                                 )
 
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    category.features.forEach { feature ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(AppColors.bgChip)
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = AppColors.border,
-                                                    shape = RoundedCornerShape(6.dp)
-                                                )
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = feature,
-                                                fontFamily = InterFontFamily,
-                                                color = AppColors.textBody,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = category.features.joinToString("  •  "),
+                                    fontFamily = InterFontFamily,
+                                    color = AppColors.textMuted,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 17.sp
+                                )
                             }
                         }
                     }
-                    HorizontalDivider(color = AppColors.border)
+                    HorizontalDivider(
+                        color = AppColors.border.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
             }
         }
@@ -3919,15 +3948,39 @@ fun CreateGroupPostDialog(
                     HorizontalDivider(color = AppColors.border)
                 }
 
-                // Large Professional Typing Area
-                Box(
+                // Large Professional Typing Area with live #hashtag/@mention styling & @ autocomplete
+                var groupContentSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(content.length)) }
+                val groupFieldVal = remember(content, groupContentSelection) {
+                    val s = groupContentSelection.start.coerceIn(0, content.length)
+                    val e = groupContentSelection.end.coerceIn(0, content.length)
+                    androidx.compose.ui.text.input.TextFieldValue(
+                        text = content,
+                        selection = androidx.compose.ui.text.TextRange(s, e)
+                    )
+                }
+                val activeGroupMention = remember(groupFieldVal.text, groupFieldVal.selection.end) {
+                    com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                        groupFieldVal.text,
+                        groupFieldVal.selection.end
+                    )
+                }
+                val groupAccent = AppColors.primaryBlue
+                val groupVisualTransform = remember(groupAccent) {
+                    com.unera.social.ui.components.SocialTextVisualTransformation(groupAccent)
+                }
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     TextField(
-                        value = content,
-                        onValueChange = { content = it },
+                        value = groupFieldVal,
+                        onValueChange = { updated ->
+                            content = updated.text
+                            groupContentSelection = updated.selection
+                        },
+                        visualTransformation = groupVisualTransform,
                         textStyle = LocalTextStyle.current.copy(
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Normal,
@@ -3939,7 +3992,7 @@ fun CreateGroupPostDialog(
                                 text = when {
                                     group.category == "buy_sell" -> "Describe your item in detail (features, condition, specifications, warranty, why you're selling)..."
                                     isCareer -> "Describe the role, responsibilities, requirements, qualifications, and how to apply..."
-                                    else -> "What's on your mind? Share thoughts, ask questions, or contribute to ${group.name}..."
+                                    else -> "What's on your mind? Share thoughts, use #hashtags or @mention members in ${group.name}..."
                                 },
                                 color = AppColors.textMuted,
                                 fontSize = 18.sp,
@@ -3959,7 +4012,23 @@ fun CreateGroupPostDialog(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 220.dp)
+                            .heightIn(min = 200.dp)
+                    )
+
+                    com.unera.social.ui.components.MentionAutocompletePanel(
+                        activeMention = activeGroupMention,
+                        onSelectUser = { user ->
+                            val token = activeGroupMention ?: return@MentionAutocompletePanel
+                            val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                                groupFieldVal.text,
+                                token,
+                                user
+                            )
+                            content = updatedText
+                            groupContentSelection = androidx.compose.ui.text.TextRange(newCursor)
+                        },
+                        modifier = Modifier.padding(top = 6.dp),
+                        maxHeightDp = 200
                     )
                 }
 

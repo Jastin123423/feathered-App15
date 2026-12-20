@@ -373,7 +373,8 @@ data class AddCommentResult(
         userId: Long,
         text: String,
         parentCommentId: Long? = null,
-        imageUrl: String? = null
+        imageUrl: String? = null,
+        mentionedUserIds: List<Long> = emptyList()
     ): AddCommentResult? = withContext(Dispatchers.IO) {
         val isGroup = post.groupId != null || post.postType == "group_post"
         val isMusic = post.song != null || post.postType == "music" || post.postType == "song"
@@ -384,6 +385,13 @@ data class AddCommentResult(
         val endpointUrl: String
         val payload = JSONObject().apply {
             put("user_id", userId)
+            val extractedHashtags = SocialEntityParser.extractHashtags(text)
+            if (extractedHashtags.isNotEmpty()) {
+                put("hashtags", JSONArray(extractedHashtags))
+            }
+            if (mentionedUserIds.isNotEmpty()) {
+                put("mentioned_user_ids", JSONArray(mentionedUserIds.distinct()))
+            }
         }
 
         when {

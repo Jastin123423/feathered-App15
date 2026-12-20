@@ -33,6 +33,8 @@ import android.widget.Toast
 import com.unera.social.data.ChatMediaStorageManager
 import com.unera.social.data.SavedPostsManager
 import com.unera.social.data.SmartNavigationCache
+import com.unera.social.data.SocialEntityParser
+import com.unera.social.data.HashtagDiscussionItem
 import com.unera.social.model.*
 import com.unera.social.service.IncomingCallCoordinator
 import com.unera.social.service.IncomingCallNotificationManager
@@ -115,6 +117,17 @@ data class FeatheredUiState(
     val isLoadingMoreNotifications: Boolean = false,
     val hasMoreNotifications: Boolean = true,
     val searchQuery: String = "",
+    // Hashtag discovery page state
+    val activeHashtag: String = "",
+    val activeHashtagDisplay: String = "",
+    val hashtagPosts: List<Post> = emptyList(),
+    val hashtagDiscussions: List<HashtagDiscussionItem> = emptyList(),
+    val hashtagSort: String = "latest", // "latest" or "popular"
+    val isHashtagLoading: Boolean = false,
+    val isLoadingMoreHashtagPosts: Boolean = false,
+    val hasMoreHashtagPosts: Boolean = true,
+    val hashtagPostsOffset: Int = 0,
+    val hashtagError: String? = null,
     val showCreatePostDialog: Boolean = false,
     val createPostInitialPicker: String? = null,
     val selectedPostForComments: Post? = null,
@@ -1417,11 +1430,15 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedSel = state.selectedPostForComments?.let { sel ->
                 if (isMatchingPostTarget(sel, post)) applyOptimisticToPost(sel) else sel
             }
+            val updatedHashtagPosts = state.hashtagPosts.map { p ->
+                if (isMatchingPostTarget(p, post)) applyOptimisticToPost(p) else p
+            }
 
             state.copy(
                 posts = updatedPosts,
                 videoPosts = updatedVideoPosts,
                 userProfilePosts = updatedProfilePosts,
+                hashtagPosts = updatedHashtagPosts,
                 events = updatedEvents,
                 products = updatedProducts,
                 songs = updatedSongs,
@@ -1938,14 +1955,32 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val targetPost = post ?: Post(id = postId, author = _uiState.value.currentUser, content = "", timestamp = "")
+        val resolvedCommentMentionIds = SocialEntityParser.resolveMentionedUserIds(
+            text = commentText.trim(),
+            knownUsers = getAllKnownUsers(),
+            excludeUserId = author.id
+        )
         viewModelScope.launch {
             val result = FeedInteractionApiService.addComment(
                 post = targetPost,
                 userId = _uiState.value.currentUser.id,
-                text = commentText.trim()
+                text = commentText.trim(),
+                mentionedUserIds = resolvedCommentMentionIds
             )
             val liveComment = result?.comment
             val serverCommentsCount = result?.commentsCount
+            if (resolvedCommentMentionIds.isNotEmpty()) {
+                NotificationsApiService.sendMentionNotifications(
+                    actorId = author.id,
+                    mentionedUserIds = resolvedCommentMentionIds,
+                    entityType = "comment",
+                    entityId = targetPost.id,
+                    commentId = liveComment?.id,
+                    groupId = targetPost.groupId,
+                    previewText = commentText.trim()
+                )
+            }
+            refreshActiveHashtagIfNeeded()
 
             if (liveComment != null) {
                 val fullLiveComment = liveComment.copy(
@@ -2095,6 +2130,37 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 videoPosts = updatedVideoPosts,
                 selectedPostForComments = updatedSel
             )
+        }
+
+        val targetPost = _uiState.value.selectedPostForComments?.takeIf { it.id == postId }
+            ?: _uiState.value.posts.find { it.id == postId }
+            ?: _uiState.value.hashtagPosts.find { it.id == postId }
+            ?: Post(id = postId, author = author, content = "", timestamp = "")
+        val resolvedReplyMentionIds = SocialEntityParser.resolveMentionedUserIds(
+            text = replyText.trim(),
+            knownUsers = getAllKnownUsers(),
+            excludeUserId = author.id
+        )
+        viewModelScope.launch {
+            val result = FeedInteractionApiService.addComment(
+                post = targetPost,
+                userId = author.id,
+                text = replyText.trim(),
+                parentCommentId = parentCommentId,
+                mentionedUserIds = resolvedReplyMentionIds
+            )
+            if (resolvedReplyMentionIds.isNotEmpty()) {
+                NotificationsApiService.sendMentionNotifications(
+                    actorId = author.id,
+                    mentionedUserIds = resolvedReplyMentionIds,
+                    entityType = "reply",
+                    entityId = targetPost.id,
+                    commentId = result?.comment?.id ?: parentCommentId,
+                    groupId = targetPost.groupId,
+                    previewText = replyText.trim()
+                )
+            }
+            refreshActiveHashtagIfNeeded()
         }
     }
 
@@ -2554,6 +2620,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
+                val resolvedPostMentionIds = (taggedUsers + SocialEntityParser.resolveMentionedUserIds(
+                    text = trimmed,
+                    knownUsers = getAllKnownUsers(),
+                    excludeUserId = currentUser.id
+                )).distinct().filter { it > 0L && it != currentUser.id }
+
                 // SINGLE FINAL INSERT — images AND videos use /api/posts
                 val livePost = PostsApiService.createPost(
                     userId = currentUser.id,
@@ -2568,7 +2640,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     feeling = feeling,
                     location = location,
                     background = resolvedBackground,
-                    taggedUsers = taggedUsers,
+                    taggedUsers = resolvedPostMentionIds,
                     type = postType,
                     visibility = "public"
                 )
@@ -2585,7 +2657,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     feeling = feeling,
                     location = location,
                     backgroundStyle = resolvedBackground,
-                    taggedUsers = taggedUsers,
+                    taggedUsers = resolvedPostMentionIds,
                     postType = postType,
                     videoUrl = primaryVideoUrl,
                     mediaType = finalMediaType,
@@ -2594,8 +2666,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     sharesCount = 0
                 )
 
+                val resolvedPost = (livePost?.copy(author = currentUser) ?: newPost)
+
                 _uiState.update { state ->
-                    val resolvedPost = (livePost?.copy(author = currentUser) ?: newPost)
                     state.copy(
                         posts = listOf(resolvedPost) + state.posts.filter { it.id != resolvedPost.id },
                         postUploadState = state.postUploadState?.copy(
@@ -2607,6 +2680,17 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     )
                 }
+
+                if (resolvedPostMentionIds.isNotEmpty()) {
+                    NotificationsApiService.sendMentionNotifications(
+                        actorId = currentUser.id,
+                        mentionedUserIds = resolvedPostMentionIds,
+                        entityType = "post",
+                        entityId = resolvedPost.id,
+                        previewText = trimmed
+                    )
+                }
+                refreshActiveHashtagIfNeeded()
 
                 // Auto-clear success banner after 2.8s matching web
                 delay(2800)
@@ -2795,6 +2879,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { state ->
             state.copy(
                 posts = state.posts.filterNot { it.id == postId },
+                hashtagPosts = state.hashtagPosts.filterNot { it.id == postId },
+                hashtagDiscussions = state.hashtagDiscussions.filterNot { it.parentPost.id == postId },
                 userProfilePosts = state.userProfilePosts.mapValues { (_, list) -> list.filterNot { it.id == postId } },
                 products = if (post?.product != null || post?.postType == "product") state.products.filterNot { it.id == pid } else state.products
             )
@@ -2834,8 +2920,13 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             val updatedProducts = state.products.map { prod ->
                 if (prod.id == pid) prod.copy(description = newContent) else prod
             }
-            state.copy(posts = updated, products = updatedProducts)
+            state.copy(
+                posts = updated,
+                hashtagPosts = state.hashtagPosts.map { p -> if (p.id == postId) p.copy(content = newContent) else p },
+                products = updatedProducts
+            )
         }
+        refreshActiveHashtagIfNeeded()
         if (post != null && (post.product != null || post.postType == "product")) {
             viewModelScope.launch {
                 MarketplaceApiService.updateProduct(pid, mapOf("description" to newContent))
@@ -2846,7 +2937,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     fun hidePost(postId: Long) {
         SmartNavigationCache.invalidatePost(postId)
         _uiState.update { state ->
-            state.copy(posts = state.posts.filterNot { it.id == postId })
+            state.copy(
+                posts = state.posts.filterNot { it.id == postId },
+                hashtagPosts = state.hashtagPosts.filterNot { it.id == postId },
+                hashtagDiscussions = state.hashtagDiscussions.filterNot { it.parentPost.id == postId }
+            )
         }
     }
 
@@ -5855,7 +5950,15 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val openAndSyncStory: () -> Unit = {
-            _uiState.update { it.copy(selectedStory = story) }
+            _uiState.update { state ->
+                val viewedStory = story.copy(isViewed = true)
+                state.copy(
+                    selectedStory = viewedStory,
+                    stories = state.stories.map { s ->
+                        if (s.id == story.id) s.copy(isViewed = true) else s
+                    }
+                )
+            }
             val viewerId = _uiState.value.currentUser.id
             viewModelScope.launch {
                 // 1. Record view (authenticated viewers)
@@ -7314,6 +7417,23 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
 
+                val resolvedGroupMentionIds = SocialEntityParser.resolveMentionedUserIds(
+                    text = content,
+                    knownUsers = getAllKnownUsers(),
+                    excludeUserId = meId
+                )
+                if (resolvedGroupMentionIds.isNotEmpty()) {
+                    NotificationsApiService.sendMentionNotifications(
+                        actorId = meId,
+                        mentionedUserIds = resolvedGroupMentionIds,
+                        entityType = "group_post",
+                        entityId = createdPost?.id ?: groupId,
+                        groupId = groupId,
+                        previewText = content
+                    )
+                }
+                refreshActiveHashtagIfNeeded()
+
                 delay(2800)
                 _uiState.update { it.copy(postUploadState = null) }
             } catch (e: Exception) {
@@ -7967,5 +8087,361 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         val context = getApplication<Application>().applicationContext
         ThemePreferences.setLightMode(context, enabled)
         _uiState.update { it.copy(isLightMode = enabled) }
+    }
+
+    // =========================================================================
+    // SOCIAL MENTIONS (@username) & HASHTAGS (#topic) SYSTEM
+    // =========================================================================
+
+    fun getAllKnownUsers(): List<User> {
+        val state = _uiState.value
+        val combined = LinkedHashMap<Long, User>()
+        fun addUser(u: User?) {
+            if (u != null && u.id > 0L) {
+                val existing = combined[u.id]
+                if (existing == null || (existing.profileImageUrl.isBlank() && u.profileImageUrl.isNotBlank())) {
+                    combined[u.id] = u
+                }
+            }
+        }
+        addUser(state.currentUser)
+        state.users.forEach(::addUser)
+        state.discoverProfiles.forEach(::addUser)
+        state.peopleYouMayKnow.forEach(::addUser)
+        state.followingUsers.forEach(::addUser)
+        state.posts.forEach { p ->
+            addUser(p.author)
+            p.sharedPost?.let { addUser(it.author) }
+            p.comments.forEach { c ->
+                addUser(c.author)
+                c.replies.forEach { r -> addUser(r.author) }
+            }
+        }
+        state.groupPosts.forEach { gp -> addUser(gp.author) }
+        return combined.values.toList()
+    }
+
+    suspend fun searchUsersForMention(query: String): List<User> {
+        val remote = UserApiService.searchUsers(query = query, limit = 12)
+        if (remote.isNotEmpty()) {
+            _uiState.update { state ->
+                val merged = (state.users + remote).distinctBy { it.id }
+                state.copy(users = merged)
+            }
+        }
+        return remote
+    }
+
+    fun openMentionedUserProfile(rawUsername: String, explicitUserId: Long? = null) {
+        val known = getAllKnownUsers()
+        if (explicitUserId != null && explicitUserId > 0L) {
+            val matched = known.firstOrNull { it.id == explicitUserId }
+            if (matched != null) {
+                openUserProfile(matched)
+            } else {
+                openUserProfileById(explicitUserId)
+            }
+            return
+        }
+
+        val localMatch = SocialEntityParser.findUserByMentionHandle(rawUsername, known)
+        if (localMatch != null) {
+            openUserProfile(localMatch)
+            return
+        }
+
+        // Resolve real registered user from the live database if not in local cache yet
+        viewModelScope.launch {
+            val results = searchUsersForMention(rawUsername)
+            val resolved = SocialEntityParser.findUserByMentionHandle(rawUsername, results)
+                ?: results.firstOrNull()
+            if (resolved != null) {
+                openUserProfile(resolved)
+            } else {
+                Toast.makeText(
+                    getApplication(),
+                    "No profile found for @${rawUsername.removePrefix("@")}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun buildLocalHashtagMatches(
+        canonicalTag: String,
+        sort: String,
+        state: FeatheredUiState = _uiState.value
+    ): Pair<List<Post>, List<HashtagDiscussionItem>> {
+        val currentUserId = state.currentUser.id
+        val groupPostsMap = state.groupPosts.groupBy { it.groupId }
+
+        val accessibleFeedPosts = state.posts.filter { post ->
+            SocialEntityParser.isPostPubliclyAccessible(
+                post = post,
+                currentUserId = currentUserId,
+                groups = state.groups
+            ) && (
+                SocialEntityParser.containsHashtag(post.content, canonicalTag) ||
+                    SocialEntityParser.containsHashtag(post.sharedPost?.content, canonicalTag)
+                )
+        }
+
+        val accessibleGroupPosts = state.groupPosts.mapNotNull { gp ->
+            val group = state.groups.firstOrNull { it.id == gp.groupId } ?: return@mapNotNull null
+            if (group.isPrivate && !group.isMember) return@mapNotNull null
+            if (!SocialEntityParser.containsHashtag(gp.content, canonicalTag)) return@mapNotNull null
+            SocialEntityParser.groupPostToFeedPost(gp, group)
+        }
+
+        val mergedPosts = (accessibleFeedPosts + accessibleGroupPosts)
+            .distinctBy { "${it.postType}:${it.id}" }
+
+        val sortedPosts = if (sort.equals("popular", ignoreCase = true)) {
+            mergedPosts.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+        } else {
+            mergedPosts.sortedByDescending { it.id }
+        }
+
+        val discussions = SocialEntityParser.findDiscussionsForHashtag(
+            canonicalTag = canonicalTag,
+            posts = state.posts,
+            groupPostsByGroup = groupPostsMap,
+            groups = state.groups,
+            currentUserId = currentUserId
+        ).let { list ->
+            if (sort.equals("popular", ignoreCase = true)) {
+                list.sortedByDescending { it.comment.likesCount }
+            } else {
+                list.sortedByDescending { it.comment.id }
+            }
+        }
+
+        return sortedPosts to discussions
+    }
+
+    fun openHashtag(rawTag: String) {
+        val cleanDisplay = rawTag.trim().removePrefix("#").trim()
+        val canonical = SocialEntityParser.normalizeHashtag(cleanDisplay)
+        if (canonical.isBlank()) return
+
+        val currentState = _uiState.value
+        val existingSummary = SocialEntityParser.buildHashtagSummaries(
+            posts = currentState.posts,
+            groupPostsByGroup = currentState.groupPosts.groupBy { it.groupId },
+            groups = currentState.groups,
+            currentUserId = currentState.currentUser.id,
+            queryFilter = canonical
+        ).firstOrNull { it.canonicalTag == canonical }
+
+        val displayTag = existingSummary?.displayTag ?: cleanDisplay
+        val sort = "latest"
+        val (localPosts, localDiscussions) = buildLocalHashtagMatches(canonical, sort, currentState)
+
+        // Close any open overlays (comments sheet, search overlay, menu) and navigate cleanly
+        _uiState.update { state ->
+            state.copy(
+                selectedPostForComments = null,
+                showSearchDialog = false,
+                showMenuOverlay = false,
+                showNotificationsOverlay = false,
+                activeHashtag = canonical,
+                activeHashtagDisplay = displayTag,
+                hashtagSort = sort,
+                hashtagPosts = localPosts.take(10),
+                hashtagDiscussions = localDiscussions,
+                isHashtagLoading = true,
+                isLoadingMoreHashtagPosts = false,
+                hasMoreHashtagPosts = true,
+                hashtagPostsOffset = 0,
+                hashtagError = null
+            )
+        }
+        setScreen(Screen.HASHTAG)
+
+        // Fetch first page (10 posts) from live database
+        viewModelScope.launch {
+            try {
+                val remotePage = PostsApiService.fetchPostsByHashtag(
+                    rawTag = canonical,
+                    userId = _uiState.value.currentUser.id.takeIf { it > 0L },
+                    limit = 10,
+                    offset = 0,
+                    sort = sort
+                )
+                val latestState = _uiState.value
+                if (latestState.activeHashtag != canonical) return@launch
+
+                val accessibleRemote = remotePage.filter { post ->
+                    SocialEntityParser.isPostPubliclyAccessible(
+                        post = post,
+                        currentUserId = latestState.currentUser.id,
+                        groups = latestState.groups
+                    )
+                }
+                val (freshLocal, freshDiscussions) = buildLocalHashtagMatches(canonical, sort, latestState)
+                val combined = (accessibleRemote + freshLocal)
+                    .distinctBy { "${it.postType}:${it.id}" }
+                    .let { list ->
+                        if (sort.equals("popular", ignoreCase = true)) {
+                            list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+                        } else {
+                            list.sortedByDescending { it.id }
+                        }
+                    }
+
+                _uiState.update { s ->
+                    if (s.activeHashtag != canonical) s
+                    else s.copy(
+                        hashtagPosts = combined,
+                        hashtagDiscussions = freshDiscussions,
+                        isHashtagLoading = false,
+                        hasMoreHashtagPosts = remotePage.size >= 10,
+                        hashtagPostsOffset = remotePage.size,
+                        hashtagError = null
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { s ->
+                    if (s.activeHashtag != canonical) s
+                    else s.copy(
+                        isHashtagLoading = false,
+                        hashtagError = if (s.hashtagPosts.isEmpty()) "Could not load #$displayTag right now. Tap Retry to try again." else null
+                    )
+                }
+            }
+        }
+    }
+
+    fun setHashtagSort(sort: String) {
+        val canonical = _uiState.value.activeHashtag
+        if (canonical.isBlank()) return
+        val normalizedSort = if (sort.equals("popular", ignoreCase = true)) "popular" else "latest"
+        if (_uiState.value.hashtagSort == normalizedSort) return
+
+        val (localPosts, localDiscussions) = buildLocalHashtagMatches(canonical, normalizedSort)
+        val mergedImmediate = (_uiState.value.hashtagPosts + localPosts)
+            .distinctBy { "${it.postType}:${it.id}" }
+            .let { list ->
+                if (normalizedSort == "popular") {
+                    list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+                } else {
+                    list.sortedByDescending { it.id }
+                }
+            }
+
+        _uiState.update { s ->
+            s.copy(
+                hashtagSort = normalizedSort,
+                hashtagPosts = mergedImmediate,
+                hashtagDiscussions = localDiscussions,
+                isHashtagLoading = mergedImmediate.isEmpty(),
+                hasMoreHashtagPosts = true,
+                hashtagPostsOffset = 0,
+                hashtagError = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val remotePage = PostsApiService.fetchPostsByHashtag(
+                    rawTag = canonical,
+                    userId = _uiState.value.currentUser.id.takeIf { it > 0L },
+                    limit = 10,
+                    offset = 0,
+                    sort = normalizedSort
+                )
+                val latestState = _uiState.value
+                if (latestState.activeHashtag != canonical || latestState.hashtagSort != normalizedSort) return@launch
+                val accessibleRemote = remotePage.filter { post ->
+                    SocialEntityParser.isPostPubliclyAccessible(post, latestState.currentUser.id, latestState.groups)
+                }
+                val (freshLocal, freshDiscussions) = buildLocalHashtagMatches(canonical, normalizedSort, latestState)
+                val combined = (accessibleRemote + freshLocal)
+                    .distinctBy { "${it.postType}:${it.id}" }
+                    .let { list ->
+                        if (normalizedSort == "popular") {
+                            list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+                        } else {
+                            list.sortedByDescending { it.id }
+                        }
+                    }
+                _uiState.update { s ->
+                    s.copy(
+                        hashtagPosts = combined,
+                        hashtagDiscussions = freshDiscussions,
+                        isHashtagLoading = false,
+                        hasMoreHashtagPosts = remotePage.size >= 10,
+                        hashtagPostsOffset = remotePage.size
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isHashtagLoading = false) }
+            }
+        }
+    }
+
+    fun loadMoreHashtagPosts() {
+        val state = _uiState.value
+        val canonical = state.activeHashtag
+        if (canonical.isBlank() || state.isHashtagLoading || state.isLoadingMoreHashtagPosts || !state.hasMoreHashtagPosts) return
+
+        val nextOffset = state.hashtagPostsOffset
+        val sort = state.hashtagSort
+        _uiState.update { it.copy(isLoadingMoreHashtagPosts = true) }
+
+        viewModelScope.launch {
+            try {
+                val nextPage = PostsApiService.fetchPostsByHashtag(
+                    rawTag = canonical,
+                    userId = _uiState.value.currentUser.id.takeIf { it > 0L },
+                    limit = 10,
+                    offset = nextOffset,
+                    sort = sort
+                )
+                val latestState = _uiState.value
+                if (latestState.activeHashtag != canonical) return@launch
+
+                val accessible = nextPage.filter { post ->
+                    SocialEntityParser.isPostPubliclyAccessible(post, latestState.currentUser.id, latestState.groups)
+                }
+                val existingKeys = latestState.hashtagPosts.map { "${it.postType}:${it.id}" }.toSet()
+                val trulyNew = accessible.filter { "${it.postType}:${it.id}" !in existingKeys }
+
+                _uiState.update { s ->
+                    s.copy(
+                        hashtagPosts = s.hashtagPosts + trulyNew,
+                        isLoadingMoreHashtagPosts = false,
+                        hasMoreHashtagPosts = nextPage.size >= 10 && trulyNew.isNotEmpty(),
+                        hashtagPostsOffset = nextOffset + nextPage.size
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMoreHashtagPosts = false, hasMoreHashtagPosts = false) }
+            }
+        }
+    }
+
+    fun refreshActiveHashtagIfNeeded() {
+        val state = _uiState.value
+        val canonical = state.activeHashtag
+        if (canonical.isBlank()) return
+        val (localPosts, localDiscussions) = buildLocalHashtagMatches(canonical, state.hashtagSort, state)
+        val merged = (localPosts + state.hashtagPosts.filter { existing ->
+            // Remove posts that were deleted or hidden from state.posts if they were regular feed posts
+            existing.postType == "group_post" || state.posts.any { it.id == existing.id }
+        }).distinctBy { "${it.postType}:${it.id}" }.let { list ->
+            if (state.hashtagSort == "popular") {
+                list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+            } else {
+                list.sortedByDescending { it.id }
+            }
+        }
+        _uiState.update { s ->
+            if (s.activeHashtag != canonical) s
+            else s.copy(
+                hashtagPosts = merged,
+                hashtagDiscussions = localDiscussions
+            )
+        }
     }
 }

@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,8 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +74,147 @@ import com.unera.social.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.unera.social.data.PostsApiService
+
+/**
+ * Facebook/Instagram-style grouped story container for a single author.
+ * Holds all active stories created by one user so they appear as a single
+ * unified story card in trays and play consecutively inside the viewer.
+ */
+data class UserStoryGroup(
+    val authorKey: String,
+    val author: User,
+    val stories: List<Story>
+) {
+    val hasUnviewed: Boolean
+        get() = stories.any { !it.isViewed }
+
+    val unviewedCount: Int
+        get() = stories.count { !it.isViewed }
+
+    /** Preview card shows the first unviewed story, or the newest story if all have been viewed. */
+    val coverStory: Story
+        get() = stories.firstOrNull { !it.isViewed } ?: stories.last()
+
+    /** Opening the card resumes at the first unviewed story, or replays from the first story. */
+    val entryStory: Story
+        get() = stories.firstOrNull { !it.isViewed } ?: stories.first()
+}
+
+/**
+ * Group flat story records by author so each user appears once in the Stories tray
+ * and all of their stories play sequentially inside one unified viewer session.
+ */
+fun groupStoriesByAuthor(
+    stories: List<Story>,
+    currentUserId: Long = 0L
+): List<UserStoryGroup> {
+    if (stories.isEmpty()) return emptyList()
+
+    val uniqueStories = stories.distinctBy { it.id }
+    val groupedMap = linkedMapOf<String, MutableList<Story>>()
+
+    for (story in uniqueStories) {
+        val key = if (story.author.id > 0L) {
+            "id_${story.author.id}"
+        } else {
+            "u_${story.author.username.ifBlank { story.author.name }.trim().lowercase()}"
+        }
+        groupedMap.getOrPut(key) { mutableListOf() }.add(story)
+    }
+
+    val groups = groupedMap.entries.map { (key, list) ->
+        // Play a creator's stories chronologically (oldest first -> newest last)
+        val chronological = list.sortedBy { it.id }
+        val latestAuthor = chronological.last().author
+        UserStoryGroup(
+            authorKey = key,
+            author = latestAuthor,
+            stories = chronological
+        )
+    }
+
+    // Order: Current user's story group first (if any), then unviewed groups, then viewed groups
+    return groups.sortedWith(
+        compareByDescending<UserStoryGroup> { currentUserId > 0L && it.author.id == currentUserId }
+            .thenByDescending { it.hasUnviewed }
+            .thenByDescending { it.stories.maxOfOrNull { s -> s.id } ?: 0L }
+    )
+}
+
+/**
+ * Facebook-style segmented story ring around an author's avatar.
+ * Renders a solid ring for a single story and distinct segmented arcs for multiple stories
+ * (blue for unviewed stories, soft gray for viewed stories).
+ */
+@Composable
+fun StoryGroupAvatarRing(
+    author: User,
+    stories: List<Story>,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    modifier: Modifier = Modifier
+) {
+    val activeBlue = Color(0xFF1877F2)
+    val viewedGray = Color(0xFF94A3B8)
+    val segmentCount = stories.size.coerceIn(1, 12)
+    val ringStrokeDp = 2.5.dp
+    val avatarSize = size - 6.dp
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = ringStrokeDp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+            val topLeft = Offset(inset, inset)
+
+            if (segmentCount <= 1) {
+                val color = if (stories.firstOrNull()?.isViewed == true) viewedGray else activeBlue
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            } else {
+                val gapDegrees = when {
+                    segmentCount <= 3 -> 14f
+                    segmentCount <= 6 -> 10f
+                    else -> 7f
+                }
+                val sweep = ((360f - gapDegrees * segmentCount) / segmentCount).coerceAtLeast(8f)
+                for (i in 0 until segmentCount) {
+                    val storyForArc = stories.getOrNull(i)
+                    val color = if (storyForArc?.isViewed == true) viewedGray else activeBlue
+                    val startAngle = -90f + i * (sweep + gapDegrees) + gapDegrees / 2f
+                    drawArc(
+                        color = color,
+                        startAngle = startAngle,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+
+        FeatheredAvatar(
+            name = author.name,
+            username = author.username,
+            imageUrl = author.profileImageUrl,
+            size = avatarSize,
+            borderColor = Color.Transparent,
+            borderWidth = 0.dp,
+            fontSize = 13.sp
+        )
+    }
+}
 
 /**
  * StoryViewerDialog
@@ -116,8 +262,18 @@ fun StoryViewerDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    // Current story index among allStories
-    val currentIndex = allStories.indexOfFirst { it.id == story.id }.let { if (it >= 0) it else 0 }
+    // Group progress segments strictly by the current story's author (Facebook/Instagram style)
+    val authorStories = remember(allStories, story.id, story.author.id, story.author.username) {
+        val sameAuthor = allStories.filter { candidate ->
+            if (story.author.id > 0L) {
+                candidate.author.id == story.author.id
+            } else {
+                candidate.author.username.equals(story.author.username, ignoreCase = true)
+            }
+        }
+        if (sameAuthor.any { it.id == story.id }) sameAuthor else listOf(story)
+    }
+    val currentIndex = authorStories.indexOfFirst { it.id == story.id }.let { if (it >= 0) it else 0 }
     val isOwner = currentUser.id == story.author.id
     val isAdmin = currentUser.role.equals("admin", ignoreCase = true)
     val canSaveStoryMedia = !story.type.equals("text", ignoreCase = true) && story.mediaUrl.isNotBlank()
@@ -308,7 +464,7 @@ fun StoryViewerDialog(
                         )
                 )
 
-                // 2. Story Progress Bars (one segment per story)
+                // 2. Story Progress Bars (one segment per story in this user's story group)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -316,7 +472,7 @@ fun StoryViewerDialog(
                         .statusBarsPadding(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    allStories.forEachIndexed { index, s ->
+                    authorStories.forEachIndexed { index, _ ->
                         val segProgress = when {
                             index < currentIndex -> 1f
                             index == currentIndex -> progress

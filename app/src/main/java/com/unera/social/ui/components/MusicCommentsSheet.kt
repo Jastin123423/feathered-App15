@@ -328,9 +328,10 @@ fun MusicCommentsSheet(
 
                                                 Spacer(modifier = Modifier.height(4.dp))
 
-                                                Text(
+                                                SocialRichText(
                                                     text = comment.text,
                                                     color = AppColors.textBody,
+                                                    accentColor = AppColors.primaryBlue,
                                                     fontSize = 14.sp,
                                                     fontFamily = InterFontFamily,
                                                     fontWeight = FontWeight.Normal
@@ -381,6 +382,43 @@ fun MusicCommentsSheet(
                         }
                     }
 
+                    // @Mention autocomplete above Music comment input bar
+                    var musicSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(inputText.length)) }
+                    val musicFieldVal = remember(inputText, musicSelection) {
+                        val s = musicSelection.start.coerceIn(0, inputText.length)
+                        val e = musicSelection.end.coerceIn(0, inputText.length)
+                        androidx.compose.ui.text.input.TextFieldValue(
+                            text = inputText,
+                            selection = androidx.compose.ui.text.TextRange(s, e)
+                        )
+                    }
+                    val musicActiveMention = remember(musicFieldVal.text, musicFieldVal.selection.end) {
+                        com.unera.social.data.SocialEntityParser.detectActiveMentionQuery(
+                            musicFieldVal.text,
+                            musicFieldVal.selection.end
+                        )
+                    }
+                    val musicAccent = AppColors.primaryBlue
+                    val musicVisualTransform = remember(musicAccent) {
+                        SocialTextVisualTransformation(musicAccent)
+                    }
+
+                    MentionAutocompletePanel(
+                        activeMention = musicActiveMention,
+                        onSelectUser = { user ->
+                            val token = musicActiveMention ?: return@MentionAutocompletePanel
+                            val (updatedText, newCursor) = com.unera.social.data.SocialEntityParser.insertMention(
+                                musicFieldVal.text,
+                                token,
+                                user
+                            )
+                            inputText = updatedText
+                            musicSelection = androidx.compose.ui.text.TextRange(newCursor)
+                        },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        maxHeightDp = 175
+                    )
+
                     // Bottom Comment Input Bar
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -395,8 +433,12 @@ fun MusicCommentsSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
+                                value = musicFieldVal,
+                                onValueChange = { updated ->
+                                    inputText = updated.text
+                                    musicSelection = updated.selection
+                                },
+                                visualTransformation = musicVisualTransform,
                                 textStyle = LocalTextStyle.current.copy(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, fontSize = 14.sp),
                                 placeholder = { Text("Write a comment...", color = AppColors.textMuted, fontSize = 14.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
                                 shape = RoundedCornerShape(24.dp),

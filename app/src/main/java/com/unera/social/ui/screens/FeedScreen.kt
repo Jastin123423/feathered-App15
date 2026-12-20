@@ -1096,6 +1096,10 @@ fun StoriesSection(
     onStoryClick: (Story) -> Unit,
     onAddStoryClick: () -> Unit
 ) {
+    val groupedStories = remember(stories, currentUser.id) {
+        groupStoriesByAuthor(stories, currentUser.id)
+    }
+
     LazyRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -1200,8 +1204,10 @@ fun StoriesSection(
             }
         }
 
-        // Story Cards
-        items(stories, key = { it.id }) { story ->
+        // Grouped Story Cards (one unified card per author, Facebook style)
+        items(groupedStories, key = { it.authorKey }) { group ->
+            val story = group.coverStory
+            val isMyStoryGroup = currentUser.id > 0L && group.author.id == currentUser.id
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
@@ -1209,8 +1215,8 @@ fun StoriesSection(
                 modifier = Modifier
                     .width(112.dp)
                     .height(190.dp)
-                    .clickable { onStoryClick(story) }
-                    .testTag("story_item_${story.id}")
+                    .clickable { onStoryClick(group.entryStory) }
+                    .testTag("story_item_${group.authorKey}")
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (story.type == "text" || story.mediaUrl.isBlank()) {
@@ -1245,7 +1251,7 @@ fun StoriesSection(
                     } else {
                         AsyncImage(
                             model = story.mediaUrl,
-                            contentDescription = story.author.name,
+                            contentDescription = group.author.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1266,23 +1272,44 @@ fun StoriesSection(
                             )
                     )
 
-                    // Top-left author avatar with blue ring (shows initials if no profile picture)
-                    FeatheredAvatar(
-                        name = story.author.name,
-                        username = story.author.username,
-                        imageUrl = story.author.profileImageUrl,
-                        size = 36.dp,
-                        borderColor = Color(0xFF1877F2),
-                        borderWidth = 2.dp,
-                        fontSize = 13.sp,
+                    // Top-left author avatar with segmented story ring
+                    StoryGroupAvatarRing(
+                        author = group.author,
+                        stories = group.stories,
+                        size = 40.dp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
                     )
 
+                    // Top-right count badge when author has multiple stories grouped inside
+                    if (group.stories.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (group.hasUnviewed) Color(0xFF1877F2)
+                                    else Color.Black.copy(alpha = 0.60f)
+                                )
+                                .border(1.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${group.stories.size}",
+                                color = Color.White,
+                                fontSize = 10.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     // Bottom-left author name
                     Text(
-                        text = story.author.name,
+                        text = if (isMyStoryGroup) "Your Story" else group.author.name,
                         fontSize = 11.sp,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Bold,
@@ -1415,7 +1442,7 @@ fun WebPostCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Avatar with group sub-icon, shared post dual avatar, or regular
@@ -1524,7 +1551,11 @@ fun WebPostCard(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 19.sp,
                                 color = AppColors.textPrimary,
-                                modifier = Modifier.clickable { onAuthorClick?.invoke(post.author) ?: onUserClick() }
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clickable { onAuthorClick?.invoke(post.author) ?: onUserClick() }
                             )
                             if (post.author.isVerified) {
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1567,7 +1598,11 @@ fun WebPostCard(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 17.sp,
                                 color = if (AppColors.isLight) Color(0xFF1877F2) else Color(0xFF38BDF8),
-                                modifier = Modifier.clickable { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .clickable { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
                             )
                             if (post.sharedPost.author.isVerified) {
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1640,7 +1675,11 @@ fun WebPostCard(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 21.sp,
                                     color = AppColors.textPrimary,
-                                    modifier = Modifier.clickable { post.groupId?.let { onOpenGroup(it) } }
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable { post.groupId?.let { onOpenGroup(it) } }
                                 )
                             } else {
                                 val authorDisplayName = post.author.name.takeIf { it.isNotBlank() && !it.startsWith("User") }
@@ -1652,12 +1691,16 @@ fun WebPostCard(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 21.sp,
                                     color = AppColors.textPrimary,
-                                    modifier = Modifier.clickable(onClick = onUserClick)
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable(onClick = onUserClick)
                                 )
                             }
 
                             if (post.author.isVerified) {
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 VerifiedBadge(size = 21.dp)
                             }
 
@@ -1780,6 +1823,7 @@ fun WebPostCard(
                 // Follow button if not current user and not ad
                 val isAdPost = post.isSponsored || post.postType == "ad" || post.postType == "sponsored"
                 if (post.author.id != currentUser.id && !isAdPost) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     val actualIsFollowing = isFollowing || post.author.isFollowing
                     Button(
                         onClick = onFollowToggle,
@@ -1787,8 +1831,10 @@ fun WebPostCard(
                             containerColor = if (actualIsFollowing) AppColors.bgChip else AppColors.primaryBlue
                         ),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(40.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("post_follow_button_${post.id}")
                     ) {
                         Icon(
                             imageVector = if (actualIsFollowing) Icons.Filled.Check else Icons.Filled.PersonAdd,
@@ -1796,16 +1842,18 @@ fun WebPostCard(
                             tint = if (actualIsFollowing) AppColors.textPrimary else Color.White,
                             modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (actualIsFollowing) "Following" else "Follow",
                             color = if (actualIsFollowing) AppColors.textPrimary else Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
                 }
 
                 // 3-dots PostMenu component matching web

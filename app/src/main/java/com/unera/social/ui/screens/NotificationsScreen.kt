@@ -1132,6 +1132,8 @@ private fun getNotificationBadge(notification: Notification, defaultBg: Color = 
     }
 
     return when {
+        rawType.contains("mention") || rawType.contains("tag") || notification.type == NotificationType.MENTION ->
+            BadgeInfo(icon = Icons.Default.AlternateEmail, backgroundColor = UneraBlue)
         rawType.contains("birthday") || notification.type == NotificationType.BIRTHDAY ->
             BadgeInfo(emoji = "🎂", backgroundColor = defaultBg)
         rawType.contains("comment") || rawType.contains("reply") || notification.type == NotificationType.COMMENT ->

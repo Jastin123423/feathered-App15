@@ -1216,12 +1216,16 @@ fun StoryFeedPage(
                 }
             }
         } else {
+            val groupedStories = remember(stories) {
+                groupStoriesByAuthor(stories)
+            }
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(stories, key = { it.id }) { story ->
+                items(groupedStories, key = { it.authorKey }) { group ->
+                    val story = group.coverStory
                     var commentText by remember { mutableStateOf("") }
                     var selectedEmoji by remember { mutableStateOf<String?>(null) }
 
@@ -1231,25 +1235,22 @@ fun StoryFeedPage(
                         border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onStoryClick?.invoke(story) }
+                            .clickable { onStoryClick?.invoke(group.entryStory) }
                     ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            FeatheredAvatar(
-                                name = story.author.name,
-                                username = story.author.username,
-                                imageUrl = story.author.profileImageUrl,
-                                size = 42.dp,
-                                borderColor = AppColors.primaryBlue,
-                                borderWidth = 2.dp,
-                                fontSize = 16.sp
+                            StoryGroupAvatarRing(
+                                author = group.author,
+                                stories = group.stories,
+                                size = 46.dp
                             )
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = story.author.name,
+                                    text = group.author.name,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
@@ -1262,6 +1263,21 @@ fun StoryFeedPage(
                                     fontWeight = FontWeight.Normal,
                                     color = AppColors.textSecondary
                                 )
+                            }
+                            if (group.stories.size > 1) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = AppColors.bgBlueTint
+                                ) {
+                                    Text(
+                                        text = "${group.stories.size} stories",
+                                        fontSize = 12.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.primaryBlue,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
 

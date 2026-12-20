@@ -369,6 +369,7 @@ object NotificationsApiService {
 
         // Map notification type enum
         val mappedType = when (rawType) {
+            "mention", "mentioned", "tag", "tagged" -> NotificationType.MENTION
             "discuss", "comment" -> NotificationType.COMMENT
             "reply" -> NotificationType.COMMENT
             "react", "reaction" -> NotificationType.REACTION
@@ -419,6 +420,7 @@ object NotificationsApiService {
                 else -> "post"
             }
             when (rawType) {
+                "mention", "mentioned", "tag", "tagged" -> "mentioned you in a $entityLabel"
                 "discuss", "comment" -> "commented on your $entityLabel"
                 "reply" -> "replied to your comment"
                 "react", "reaction" -> {
@@ -535,6 +537,65 @@ object NotificationsApiService {
             else -> {
                 val sdf = SimpleDateFormat("MMM d 'at' h:mm a", Locale.getDefault())
                 sdf.format(java.util.Date(timestamp))
+            }
+        }
+    }
+
+    /**
+     * Best-effort mention notification dispatch for each mentioned real user ID.
+     * Skips self-mentions and fails silently if the backend handles notifications server-side.
+     */
+    suspend fun sendMentionNotifications(
+        actorId: Long,
+        mentionedUserIds: List<Long>,
+        entityType: String,
+        entityId: Long,
+        commentId: Long? = null,
+        groupId: Long? = null,
+        previewText: String? = null
+    ) = withContext(Dispatchers.IO) {
+        if (actorId <= 0L || mentionedUserIds.isEmpty()) return@withContext
+        val targets = mentionedUserIds.distinct().filter { it > 0L && it != actorId }
+        val snippet = previewText?.trim()?.take(140)
+        val label = when (entityType) {
+            "comment" -> "comment"
+            "reply" -> "reply"
+            "group_post" -> "group post"
+            else -> "post"
+        }
+        for (recipientId in targets) {
+            try {
+                val url = URL("$BASE_URL/api/notifications")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                    setRequestProperty("x-user-id", actorId.toString())
+                }
+                val payload = JSONObject().apply {
+                    put("user_id", recipientId)
+                    put("recipient_id", recipientId)
+                    put("actor_id", actorId)
+                    put("type", "mention")
+                    put("entity_type", entityType)
+                    put("entity_id", entityId)
+                    if (commentId != null && commentId > 0L) put("comment_id", commentId)
+                    if (groupId != null && groupId > 0L) put("group_id", groupId)
+                    put("message", "mentioned you in a $label")
+                    if (!snippet.isNullOrBlank()) put("preview_text", snippet)
+                }
+                OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                    it.write(payload.toString())
+                    it.flush()
+                }
+                conn.responseCode // trigger request
+                conn.disconnect()
+            } catch (_: Exception) {
+                // Ignore quietly if server does not expose client-created notifications
             }
         }
     }

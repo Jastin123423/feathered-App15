@@ -116,6 +116,91 @@ object UserApiService {
     }
 
     /**
+     * Search real registered users from the database for @mention autocomplete and @username lookup.
+     * Queries /api/users?search=...&limit=... with graceful fallback to /api/users?limit=100 filtered locally.
+     */
+    suspend fun searchUsers(query: String, limit: Int = 12): List<User> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim().removePrefix("@").trim()
+        val lower = cleanQuery.lowercase()
+        val found = mutableListOf<User>()
+
+        fun parseUsersResponse(responseText: String) {
+            if (responseText.startsWith("[")) {
+                val arr = JSONArray(responseText)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseUserJson(obj)?.let { found.add(it) }
+                }
+            } else if (responseText.startsWith("{")) {
+                val root = JSONObject(responseText)
+                val arr = root.optJSONArray("users") ?: root.optJSONArray("data") ?: root.optJSONArray("results")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        parseUserJson(obj)?.let { found.add(it) }
+                    }
+                }
+            }
+        }
+
+        try {
+            val encoded = java.net.URLEncoder.encode(cleanQuery, "UTF-8")
+            val endpoint = if (cleanQuery.isNotEmpty()) {
+                "$BASE_URL/api/users?search=$encoded&limit=$limit"
+            } else {
+                "$BASE_URL/api/users?limit=$limit"
+            }
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+            if (conn.responseCode in 200..299) {
+                val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
+                parseUsersResponse(responseText)
+            }
+            conn.disconnect()
+        } catch (_: Exception) {}
+
+        val filteredPrimary = if (lower.isBlank()) {
+            found
+        } else {
+            found.filter { u ->
+                u.username.lowercase().removePrefix("@").contains(lower) ||
+                    u.name.lowercase().contains(lower) ||
+                    SocialEntityParser.resolveMentionHandle(u).lowercase().contains(lower)
+            }
+        }
+
+        val finalPool = if (filteredPrimary.isNotEmpty() || lower.isBlank()) {
+            filteredPrimary
+        } else {
+            // Fallback if backend /api/users does not support ?search= parameter directly
+            val wider = fetchLiveUsers(limit = 100, offset = 0)
+            wider.filter { u ->
+                u.username.lowercase().removePrefix("@").contains(lower) ||
+                    u.name.lowercase().contains(lower) ||
+                    SocialEntityParser.resolveMentionHandle(u).lowercase().contains(lower)
+            }
+        }
+
+        finalPool
+            .distinctBy { it.id }
+            .sortedWith(
+                compareByDescending<User> {
+                    val h = SocialEntityParser.resolveMentionHandle(it).lowercase()
+                    h == lower || it.username.lowercase().removePrefix("@") == lower
+                }.thenByDescending {
+                    val h = SocialEntityParser.resolveMentionHandle(it).lowercase()
+                    lower.isNotEmpty() && (h.startsWith(lower) || it.name.lowercase().startsWith(lower))
+                }.thenByDescending { it.isVerified }
+            )
+            .take(limit)
+    }
+
+    /**
      * POST /api/user-follows
      * Body: { follower_id, following_id }
      */

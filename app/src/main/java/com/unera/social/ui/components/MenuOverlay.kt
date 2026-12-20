@@ -615,7 +615,7 @@ private fun MenuProfileHeroCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Avatar with crisp white border + verified badge when verified
+                // Avatar with crisp white border
                 Box(
                     modifier = Modifier.size(avatarSize + 4.dp),
                     contentAlignment = Alignment.Center
@@ -628,26 +628,6 @@ private fun MenuProfileHeroCard(
                         borderColor = Color.White.copy(alpha = 0.90f),
                         borderWidth = 2.dp
                     )
-
-                    if (user.isVerified) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .offset(x = (-1).dp, y = (-1).dp)
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(SpaceMenuPalette.AccentBlue)
-                                .border(1.5.dp, SpaceMenuPalette.ProfileCardStart, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Verified account",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                    }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
@@ -656,15 +636,25 @@ private fun MenuProfileHeroCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = user.name,
-                        fontSize = if (isCompactWidth) 18.sp else 20.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = SpaceMenuPalette.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = user.name,
+                            fontSize = if (isCompactWidth) 18.sp else 20.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = SpaceMenuPalette.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (user.isVerified) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            VerifiedBadge(size = if (isCompactWidth) 19.dp else 21.dp)
+                        }
+                    }
 
                     Text(
                         text = "Explore • Connect • Share",
