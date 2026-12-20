@@ -1289,6 +1289,12 @@ fun FeatheredApp(
     if (uiState.showMenuOverlay) {
         MenuOverlay(
             currentUser = uiState.currentUser,
+            isGuest = uiState.isGuest || !uiState.isLoggedIn,
+            unreadNotificationsCount = uiState.notifications.count { !it.isRead },
+            onSearch = {
+                viewModel.setShowMenuOverlay(false)
+                viewModel.setShowSearchDialog(true)
+            },
             onClose = { viewModel.setShowMenuOverlay(false) },
             onNavigate = { destination ->
                 viewModel.setShowMenuOverlay(false)
