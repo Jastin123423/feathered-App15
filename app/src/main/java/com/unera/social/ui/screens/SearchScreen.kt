@@ -1,6 +1,7 @@
 package com.unera.social.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +15,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,15 +28,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.unera.social.model.*
+import com.unera.social.ui.components.FeatheredAvatar
+import com.unera.social.ui.components.FeatheredIcons
+import com.unera.social.ui.components.GalleryViewerDialog
+import com.unera.social.ui.components.ReactionsSheetDialog
+import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
@@ -47,7 +55,7 @@ private const val STORAGE_KEY = "unera_recent_searches_cache"
 private const val PREFS_KEY_ITEMS = "items"
 
 /**
- * RecentSearchItem - Model representing a recent search entry matching web specification.
+ * RecentSearchItem - Model representing a recent search entry.
  */
 data class RecentSearchItem(
     val id: String,
@@ -86,7 +94,7 @@ private object RecentSearchCache {
                 )
             }
             list
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }
@@ -109,32 +117,27 @@ private object RecentSearchCache {
                 jsonArray.put(obj)
             }
             prefs.edit().putString(PREFS_KEY_ITEMS, jsonArray.toString()).apply()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Silently ignore cache write failures
         }
     }
 }
 
 private val SUGGESTED_TOPICS = listOf(
-    "🔥 Trending Reels",
-    "📸 Photography",
-    "🎵 Music & Sounds",
-    "🚀 Technology",
-    "🎨 Art & Design",
-    "⚽ Sports",
-    "🍕 Food & Cooking"
+    "Trending Reels",
+    "Photography",
+    "Music & Sounds",
+    "Technology",
+    "Art & Design",
+    "Sports",
+    "Food & Cooking"
 )
 
 /**
- * SearchScreen - Native Jetpack Compose implementation of the UNERA Search Page.
- * Matches all features of SearchPage.tsx:
- * - Search by keyword across Users, Reels, Posts, Groups, and Marketplace
- * - Dynamic tab filtering (All, People, Videos & Reels, Posts, Groups, Marketplace)
- * - Cached recent searches with persistence, deduplication, item deletion, and clear-all
- * - Suggested topic pills
- * - User follow/following action
- * - Verified badge indication
- * - Direct navigation into profiles, groups, reels, posts, and marketplace items
+ * SearchScreen - Professional full-screen search experience:
+ * - Clean pill search bar with back chevron on left, inline clear (X), and bold search button on right
+ * - Results strictly prioritized: People (Users) -> Groups -> Full FeedScreen PostCards -> Videos & MarketPoint
+ * - Full post interactivity (reactions, comments, shares, saves, gallery preview, follow, push more, report)
  */
 @Composable
 fun SearchScreen(
@@ -145,6 +148,8 @@ fun SearchScreen(
     groups: List<Group> = emptyList(),
     marketplaceItems: List<Product> = emptyList(),
     currentUser: User,
+    isGuest: Boolean = false,
+    onRequestAuth: () -> Unit = {},
     onProfileClick: (Long) -> Unit,
     onOpenGroup: ((Long) -> Unit)? = null,
     onFollow: ((Long) -> Unit)? = null,
@@ -152,16 +157,43 @@ fun SearchScreen(
     onVideoClick: ((Reel) -> Unit)? = null,
     onPostClick: ((Post) -> Unit)? = null,
     onViewProduct: ((Long) -> Unit)? = null,
+    // Full FeedScreen PostCard interaction callbacks
+    onLikePost: ((Long) -> Unit)? = null,
+    onReactPost: ((Long, String) -> Unit)? = null,
+    onCommentPost: ((Post) -> Unit)? = null,
+    onSharePost: ((Long) -> Unit)? = null,
+    onSavePost: ((Long) -> Unit)? = null,
+    onOpenProduct: ((Product) -> Unit)? = null,
+    onOpenEvent: ((Event) -> Unit)? = null,
+    onPlayMusic: ((Song) -> Unit)? = null,
+    onOpenVideoPost: ((Post) -> Unit)? = null,
+    onStoryClick: ((Story) -> Unit)? = null,
+    onDeletePost: ((Long) -> Unit)? = null,
+    onEditPost: ((Long, String) -> Unit)? = null,
+    onHidePost: ((Long) -> Unit)? = null,
+    onReportPost: ((Long, String) -> Unit)? = null,
+    onPushMore: ((Post) -> Unit)? = null,
+    pushedPosts: Map<Long, Boolean> = emptyMap(),
+    onLikeComment: ((Long, Long) -> Unit)? = null,
+    onRsvpEvent: ((Long, String, String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var query by remember { mutableStateOf("") }
     var activeTab by remember { mutableStateOf("all") }
     var recentSearches by remember { mutableStateOf<List<RecentSearchItem>>(emptyList()) }
 
-    // Load recent searches from cache on mount
+    // PostCard modal states matching FeedScreen
+    var galleryImages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var galleryIndex by remember { mutableIntStateOf(0) }
+    var activePostForGallery by remember { mutableStateOf<Post?>(null) }
+    var reactionsSheetPost by remember { mutableStateOf<Post?>(null) }
+    var shareSheetPost by remember { mutableStateOf<Post?>(null) }
+
     LaunchedEffect(Unit) {
         recentSearches = RecentSearchCache.load(context)
         try {
@@ -169,13 +201,11 @@ fun SearchScreen(
         } catch (_: Exception) {}
     }
 
-    // Save recent searches helper
     val saveRecentSearches: (List<RecentSearchItem>) -> Unit = { updatedList ->
         recentSearches = updatedList
         RecentSearchCache.save(context, updatedList)
     }
 
-    // Record a search
     val recordSearch: (String, String, Long?, String?, String?, String?) -> Unit =
         { searchQuery, type, targetId, title, subtitle, avatar ->
             val q = searchQuery.trim()
@@ -190,51 +220,40 @@ fun SearchScreen(
                     avatar = avatar,
                     timestamp = System.currentTimeMillis()
                 )
-
                 val filtered = recentSearches.filter { item ->
                     !(item.query.equals(q, ignoreCase = true) && item.type == type) &&
-                            !(targetId != null && item.targetId == targetId)
+                        !(targetId != null && item.targetId == targetId)
                 }
-                val updated = listOf(newItem) + filtered.take(19)
-                saveRecentSearches(updated)
+                saveRecentSearches(listOf(newItem) + filtered.take(19))
             }
         }
 
+    val submitSearch: () -> Unit = {
+        val trimmed = query.trim()
+        if (trimmed.isNotEmpty()) {
+            recordSearch(trimmed, "query", null, null, null, null)
+            keyboardController?.hide()
+            focusManager.clearFocus()
+        }
+    }
+
     val removeRecentSearch: (String) -> Unit = { id ->
-        val updated = recentSearches.filter { it.id != id }
-        saveRecentSearches(updated)
+        saveRecentSearches(recentSearches.filter { it.id != id })
     }
 
     val clearAllRecent: () -> Unit = {
         saveRecentSearches(emptyList())
     }
 
-    // Filter results
     val trimmedQuery = query.trim().lowercase()
 
     val filteredUsers = remember(users, trimmedQuery) {
         if (trimmedQuery.isBlank()) emptyList()
         else users.filter { u ->
             u.name.lowercase().contains(trimmedQuery) ||
-                    u.username.lowercase().contains(trimmedQuery) ||
-                    u.bio.lowercase().contains(trimmedQuery)
-        }
-    }
-
-    val filteredReels = remember(reels, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
-        else reels.filter { r ->
-            r.caption.lowercase().contains(trimmedQuery) ||
-                    r.musicTitle.lowercase().contains(trimmedQuery) ||
-                    r.author.name.lowercase().contains(trimmedQuery)
-        }
-    }
-
-    val filteredPosts = remember(posts, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
-        else posts.filter { p ->
-            p.content.lowercase().contains(trimmedQuery) ||
-                    p.author.name.lowercase().contains(trimmedQuery)
+                u.username.lowercase().contains(trimmedQuery) ||
+                u.bio.lowercase().contains(trimmedQuery) ||
+                u.location.lowercase().contains(trimmedQuery)
         }
     }
 
@@ -242,7 +261,33 @@ fun SearchScreen(
         if (trimmedQuery.isBlank()) emptyList()
         else groups.filter { g ->
             g.name.lowercase().contains(trimmedQuery) ||
-                    g.description.lowercase().contains(trimmedQuery)
+                g.description.lowercase().contains(trimmedQuery) ||
+                g.category.lowercase().contains(trimmedQuery)
+        }
+    }
+
+    val filteredPosts = remember(posts, trimmedQuery) {
+        if (trimmedQuery.isBlank()) emptyList()
+        else posts.filter { p ->
+            p.content.lowercase().contains(trimmedQuery) ||
+                p.author.name.lowercase().contains(trimmedQuery) ||
+                p.author.username.lowercase().contains(trimmedQuery) ||
+                (p.groupName?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.jobTitle?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.company?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.product?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.event?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.song?.title?.lowercase()?.contains(trimmedQuery) == true) ||
+                (p.sharedPost?.content?.lowercase()?.contains(trimmedQuery) == true)
+        }
+    }
+
+    val filteredReels = remember(reels, trimmedQuery) {
+        if (trimmedQuery.isBlank()) emptyList()
+        else reels.filter { r ->
+            r.caption.lowercase().contains(trimmedQuery) ||
+                r.musicTitle.lowercase().contains(trimmedQuery) ||
+                r.author.name.lowercase().contains(trimmedQuery)
         }
     }
 
@@ -250,16 +295,16 @@ fun SearchScreen(
         if (trimmedQuery.isBlank()) emptyList()
         else marketplaceItems.filter { p ->
             p.title.lowercase().contains(trimmedQuery) ||
-                    p.description.lowercase().contains(trimmedQuery) ||
-                    p.category.lowercase().contains(trimmedQuery)
+                p.description.lowercase().contains(trimmedQuery) ||
+                p.category.lowercase().contains(trimmedQuery)
         }
     }
 
     val totalResults = filteredUsers.size +
-            filteredReels.size +
-            filteredPosts.size +
-            filteredGroups.size +
-            filteredProducts.size
+        filteredGroups.size +
+        filteredPosts.size +
+        filteredReels.size +
+        filteredProducts.size
 
     val handleSelectUser: (User) -> Unit = { user ->
         recordSearch(
@@ -267,7 +312,7 @@ fun SearchScreen(
             "user",
             user.id,
             user.name.ifBlank { user.username },
-            "@${user.username}",
+            if (user.username.startsWith("@")) user.username else "@${user.username}",
             user.profileImageUrl
         )
         onProfileClick(user.id)
@@ -314,79 +359,73 @@ fun SearchScreen(
             }
             else -> {
                 query = item.query
+                keyboardController?.hide()
+                focusManager.clearFocus()
             }
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(AppColors.bgScreen)
             .testTag("search_screen")
     ) {
-        // 1. TOP HEADER & SEARCH INPUT
-        Surface(
-            color = AppColors.headerBg,
-            modifier = Modifier.fillMaxWidth(),
-            shadowElevation = 4.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. PROFESSIONAL TOP SEARCH BAR (Back Chevron | Rounded Pill Input with inline X | Search Icon)
+            Surface(
+                color = AppColors.bgSurface,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
                 ) {
-                    // Back Button
-                    IconButton(
-                        onClick = onBack,
+                    Row(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (AppColors.isLight) AppColors.headerIconBg else AppColors.bgCard)
-                            .border(1.dp, if (AppColors.isLight) AppColors.headerIconBorder else AppColors.border, RoundedCornerShape(12.dp))
-                            .testTag("search_back_button")
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = FeatheredIcons.BackChevron,
-                            contentDescription = "Back",
-                            tint = AppColors.headerText,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-
-                    // Search Input Box
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (AppColors.isLight) Color.White else AppColors.bgCard)
-                            .border(1.dp, if (AppColors.isLight) Color.White.copy(alpha = 0.8f) else AppColors.border, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Left: Bold Back Chevron (48dp touch target)
+                        IconButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                onBack()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("search_back_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = AppColors.textMuted,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = FeatheredIcons.BackChevron,
+                                contentDescription = "Back",
+                                tint = AppColors.textPrimary,
+                                modifier = Modifier.size(24.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                        }
 
-                            Box(modifier = Modifier.weight(1f)) {
+                        // Center: Smooth Pill Input Container with inline Clear (X)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(AppColors.bgInput)
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
                                 if (query.isEmpty()) {
                                     Text(
-                                        text = "Search people, videos, reels, groups, posts…",
+                                        text = "Search Feathered...",
                                         color = AppColors.textMuted,
-                                        fontSize = 13.5.sp,
+                                        fontSize = 16.sp,
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Normal,
                                         maxLines = 1,
@@ -395,14 +434,17 @@ fun SearchScreen(
                                 }
                                 BasicTextField(
                                     value = query,
-                                    onValueChange = { query = it },
+                                    onValueChange = {
+                                        query = it
+                                        if (it.isBlank()) activeTab = "all"
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(focusRequester)
                                         .testTag("search_input_field"),
                                     textStyle = TextStyle(
                                         color = AppColors.textPrimary,
-                                        fontSize = 14.sp,
+                                        fontSize = 16.sp,
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Normal
                                     ),
@@ -410,485 +452,695 @@ fun SearchScreen(
                                     cursorBrush = SolidColor(AppColors.primaryBlue),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                     keyboardActions = KeyboardActions(
-                                        onSearch = {
-                                            if (query.trim().isNotEmpty()) {
-                                                recordSearch(query.trim(), "query", null, null, null, null)
-                                            }
-                                        }
+                                        onSearch = { submitSearch() }
                                     )
                                 )
                             }
 
                             if (query.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { query = "" },
-                                    modifier = Modifier.size(24.dp)
+                                    onClick = {
+                                        query = ""
+                                        activeTab = "all"
+                                        try {
+                                            focusRequester.requestFocus()
+                                        } catch (_: Exception) {}
+                                    },
+                                    modifier = Modifier.testTag("search_clear_button")
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = AppColors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Right: Bold Search Icon Button (48dp touch target)
+                        IconButton(
+                            onClick = { submitSearch() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("search_submit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = AppColors.textPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+
+                    // 2. FILTER TABS (Ordered: All -> People -> Groups -> Posts -> Videos -> MarketPoint)
+                    if (trimmedQuery.isNotEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_filter_tabs")
+                        ) {
+                            item {
+                                SearchFilterTab(
+                                    label = "All",
+                                    isSelected = activeTab == "all",
+                                    onClick = { activeTab = "all" }
+                                )
+                            }
+                            item {
+                                SearchFilterTab(
+                                    label = "People (${filteredUsers.size})",
+                                    isSelected = activeTab == "people",
+                                    onClick = { activeTab = "people" }
+                                )
+                            }
+                            item {
+                                SearchFilterTab(
+                                    label = "Groups (${filteredGroups.size})",
+                                    isSelected = activeTab == "groups",
+                                    onClick = { activeTab = "groups" }
+                                )
+                            }
+                            item {
+                                SearchFilterTab(
+                                    label = "Posts (${filteredPosts.size})",
+                                    isSelected = activeTab == "posts",
+                                    onClick = { activeTab = "posts" }
+                                )
+                            }
+                            if (filteredReels.isNotEmpty()) {
+                                item {
+                                    SearchFilterTab(
+                                        label = "Videos (${filteredReels.size})",
+                                        isSelected = activeTab == "videos",
+                                        onClick = { activeTab = "videos" }
+                                    )
+                                }
+                            }
+                            if (filteredProducts.isNotEmpty()) {
+                                item {
+                                    SearchFilterTab(
+                                        label = "MarketPoint (${filteredProducts.size})",
+                                        isSelected = activeTab == "marketplace",
+                                        onClick = { activeTab = "marketplace" }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = AppColors.border, thickness = 1.dp)
+                }
+            }
+
+            // 3. MAIN RESULTS / RECENT SEARCHES LIST (Full-bleed so PostCards match FeedScreen 1:1)
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 32.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("search_results_list")
+            ) {
+                // ========================================================
+                // STATE A: EMPTY QUERY -> RECENT SEARCHES & TOPICS
+                // ========================================================
+                if (trimmedQuery.isEmpty()) {
+                    item(key = "recent_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AppColors.bgCard)
+                                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Recent",
+                                fontSize = 18.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = AppColors.textPrimary
+                            )
+
+                            if (recentSearches.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { clearAllRecent() },
+                                    modifier = Modifier.testTag("search_clear_all_recent")
+                                ) {
+                                    Text(
+                                        text = "Clear all",
+                                        fontSize = 14.5.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.primaryBlue
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (recentSearches.isNotEmpty()) {
+                        items(recentSearches, key = { "recent_${it.id}" }) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .clickable { handleRecentClick(item) }
+                                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!item.avatar.isNullOrBlank()) {
+                                    FeatheredAvatar(
+                                        imageUrl = item.avatar,
+                                        name = item.title ?: item.query,
+                                        size = 44.dp
+                                    )
+                                } else {
                                     Box(
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .size(44.dp)
                                             .clip(CircleShape)
-                                            .background(AppColors.bgChip),
+                                            .background(AppColors.bgInput),
                                         contentAlignment = Alignment.Center
                                     ) {
+                                        val icon = when (item.type) {
+                                            "user" -> Icons.Default.Person
+                                            "group" -> Icons.Default.Groups
+                                            "reel" -> Icons.Default.PlayArrow
+                                            else -> Icons.Default.History
+                                        }
                                         Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Clear search",
+                                            imageVector = icon,
+                                            contentDescription = null,
                                             tint = AppColors.textSecondary,
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
 
-                // 2. FILTER TABS (When searching)
-                if (query.trim().isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        item {
-                            SearchFilterTab(
-                                label = "All ($totalResults)",
-                                isSelected = activeTab == "all",
-                                onClick = { activeTab = "all" }
-                            )
-                        }
-                        item {
-                            SearchFilterTab(
-                                label = "People (${filteredUsers.size})",
-                                isSelected = activeTab == "people",
-                                onClick = { activeTab = "people" }
-                            )
-                        }
-                        item {
-                            SearchFilterTab(
-                                label = "Videos & Reels (${filteredReels.size})",
-                                isSelected = activeTab == "videos",
-                                onClick = { activeTab = "videos" }
-                            )
-                        }
-                        item {
-                            SearchFilterTab(
-                                label = "Posts (${filteredPosts.size})",
-                                isSelected = activeTab == "posts",
-                                onClick = { activeTab = "posts" }
-                            )
-                        }
-                        item {
-                            SearchFilterTab(
-                                label = "Groups (${filteredGroups.size})",
-                                isSelected = activeTab == "groups",
-                                onClick = { activeTab = "groups" }
-                            )
-                        }
-                        if (filteredProducts.isNotEmpty()) {
-                            item {
-                                SearchFilterTab(
-                                    label = "Marketplace (${filteredProducts.size})",
-                                    isSelected = activeTab == "marketplace",
-                                    onClick = { activeTab = "marketplace" }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                                Spacer(modifier = Modifier.width(12.dp))
 
-        // 3. MAIN CONTENT BODY
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // ========================================================
-            // STATE A: EMPTY QUERY -> SHOW RECENT SEARCHES (CACHED)
-            // ========================================================
-            if (query.trim().isEmpty()) {
-                // Header: Recent Searches + Clear all
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.History,
-                                contentDescription = null,
-                                tint = AppColors.primaryBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Recent Searches",
-                                fontSize = 15.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AppColors.textPrimary
-                            )
-                        }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title ?: item.query,
+                                        fontSize = 16.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.subtitle ?: "Recent search",
+                                        fontSize = 13.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AppColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
 
-                        if (recentSearches.isNotEmpty()) {
-                            Text(
-                                text = "Clear all",
-                                fontSize = 12.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium,
-                                color = AppColors.primaryBlue,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable { clearAllRecent() }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Recent searches list or Empty State
-                if (recentSearches.isNotEmpty()) {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column {
-                                recentSearches.forEachIndexed { index, item ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { handleRecentClick(item) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            if (!item.avatar.isNullOrBlank()) {
-                                                AsyncImage(
-                                                    model = item.avatar,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
-                                                        .border(1.dp, AppColors.border, CircleShape)
-                                                )
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
-                                                        .background(AppColors.bgChip),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    val icon = when (item.type) {
-                                                        "user" -> Icons.Default.Person
-                                                        "group" -> Icons.Default.Groups
-                                                        "reel" -> Icons.Default.PlayArrow
-                                                        else -> Icons.Default.Schedule
-                                                    }
-                                                    Icon(
-                                                        imageVector = icon,
-                                                        contentDescription = null,
-                                                        tint = AppColors.textSecondary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = item.title ?: item.query,
-                                                    fontSize = 14.5.sp,
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = AppColors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = item.subtitle ?: "Recent search",
-                                                    fontSize = 12.sp,
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.Normal,
-                                                    color = AppColors.textMuted,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-
-                                        IconButton(
-                                            onClick = { removeRecentSearch(item.id) },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Remove",
-                                                tint = AppColors.textMuted,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-
-                                    if (index < recentSearches.lastIndex) {
-                                        HorizontalDivider(color = AppColors.border.copy(alpha = 0.6f))
-                                    }
+                                IconButton(
+                                    onClick = { removeRecentSearch(item.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove recent search",
+                                        tint = AppColors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
-                    }
-                } else {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                    } else {
+                        item(key = "recent_empty") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 28.dp, horizontal = 20.dp),
+                                    .background(AppColors.bgCard)
+                                    .padding(vertical = 32.dp, horizontal = 24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .size(52.dp)
                                         .clip(CircleShape)
-                                        .background(AppColors.bgChip),
+                                        .background(AppColors.bgInput),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Search,
                                         contentDescription = null,
                                         tint = AppColors.textSecondary,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "Search for anything",
-                                    fontSize = 15.sp,
+                                    text = "Search Feathered",
+                                    fontSize = 17.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = AppColors.textPrimary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Find your friends, trending reels, exciting groups, and community posts across UNERA.",
-                                    fontSize = 12.sp,
+                                    text = "Find people, groups, and posts across the community.",
+                                    fontSize = 14.sp,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Normal,
-                                    color = AppColors.textMuted,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    lineHeight = 16.sp
+                                    color = AppColors.textSecondary,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
                     }
-                }
 
-                // Suggested / Popular searches
-                item {
-                    Column(modifier = Modifier.padding(top = 10.dp)) {
-                        Text(
-                            text = "SUGGESTED TOPICS",
-                            fontSize = 12.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppColors.textSecondary,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp)
-                        )
-
-                        OptInFlowRowWrapper(
-                            topics = SUGGESTED_TOPICS,
-                            onTopicClick = { tag ->
-                                val clean = tag.replace(Regex("^[^a-zA-Z0-9]+"), "").trim()
-                                query = clean
-                                recordSearch(clean, "query", null, null, null, null)
-                            }
-                        )
-                    }
-                }
-            }
-
-            // ========================================================
-            // STATE B: QUERY ENTERED -> DISPLAY SEARCH RESULTS
-            // ========================================================
-            if (query.trim().isNotEmpty()) {
-                if (totalResults == 0) {
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
+                    item(key = "suggested_topics") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 12.dp)
+                                .background(AppColors.bgCard)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
+                            Text(
+                                text = "Suggested topics",
+                                fontSize = 16.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = AppColors.textPrimary,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+
+                            OptInFlowRowWrapper(
+                                topics = SUGGESTED_TOPICS,
+                                onTopicClick = { topic ->
+                                    query = topic
+                                    recordSearch(topic, "query", null, null, null, null)
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // ========================================================
+                // STATE B: QUERY ENTERED -> USERS -> GROUPS -> FULL POSTS
+                // ========================================================
+                if (trimmedQuery.isNotEmpty()) {
+                    if (totalResults == 0) {
+                        item(key = "no_results") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 36.dp, horizontal = 20.dp),
+                                    .background(AppColors.bgCard)
+                                    .padding(vertical = 48.dp, horizontal = 24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = null,
                                     tint = AppColors.textMuted,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(40.dp)
                                 )
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "No results found for \"$query\"",
-                                    fontSize = 16.sp,
+                                    text = "No results found for \"${query.trim()}\"",
+                                    fontSize = 17.sp,
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AppColors.textPrimary
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppColors.textPrimary,
+                                    textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Check your spelling or try searching for another name, topic, or keyword.",
-                                    fontSize = 12.sp,
+                                    text = "Try searching with a different name, group, or keyword.",
+                                    fontSize = 14.sp,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Normal,
-                                    color = AppColors.textMuted,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    color = AppColors.textSecondary,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
                     }
-                }
 
-                // 1. PEOPLE RESULTS
-                if ((activeTab == "all" || activeTab == "people") && filteredUsers.isNotEmpty()) {
-                    item {
-                        SearchSectionCard(
-                            title = "People",
-                            count = filteredUsers.size
-                        ) {
-                            val displayUsers = if (activeTab == "people") filteredUsers else filteredUsers.take(5)
-                            displayUsers.forEachIndexed { index, user ->
-                                val isFollowed = followingIds.contains(user.id) || user.isFollowing
-                                Row(
+                    // --------------------------------------------------------
+                    // 1. FIRST: PEOPLE (USERS)
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "people") && filteredUsers.isNotEmpty()) {
+                        val displayUsers = if (activeTab == "people") filteredUsers else filteredUsers.take(5)
+
+                        item(key = "section_people_header") {
+                            SearchSectionHeader(
+                                title = "People",
+                                count = filteredUsers.size,
+                                showSeeAll = activeTab == "all" && filteredUsers.size > 5,
+                                onSeeAll = { activeTab = "people" }
+                            )
+                        }
+
+                        items(displayUsers, key = { "search_user_${it.id}" }) { user ->
+                            val isFollowed = followingIds.contains(user.id) || user.isFollowing
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .clickable { handleSelectUser(user) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("search_user_row_${user.id}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FeatheredAvatar(
+                                    imageUrl = user.profileImageUrl,
+                                    name = user.name,
+                                    size = 52.dp
+                                )
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { handleSelectUser(user) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.weight(1f)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        AsyncImage(
-                                            model = user.profileImageUrl,
-                                            contentDescription = user.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(CircleShape)
-                                                .border(1.dp, AppColors.border, CircleShape)
+                                        Text(
+                                            text = user.name,
+                                            fontSize = 17.sp,
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AppColors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Text(
-                                                    text = user.name,
-                                                    fontSize = 15.sp,
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = AppColors.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (user.isVerified) {
-                                                    VerifiedBadge(size = 15.dp)
-                                                }
-                                            }
-                                            Text(
-                                                text = "@${user.username}",
-                                                fontSize = 12.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Normal,
-                                                color = AppColors.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        if (user.isVerified) {
+                                            VerifiedBadge(size = 16.dp)
                                         }
                                     }
 
-                                    if (currentUser.id != user.id && onFollow != null) {
-                                        Button(
-                                            onClick = { onFollow(user.id) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isFollowed) AppColors.bgChip else AppColors.primaryBlue
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(34.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isFollowed) Icons.Filled.Check else Icons.Filled.PersonAdd,
-                                                contentDescription = null,
-                                                tint = if (isFollowed) AppColors.textPrimary else Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = if (isFollowed) "Following" else "Follow",
-                                                fontSize = 12.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (isFollowed) AppColors.textPrimary else Color.White
-                                            )
-                                        }
-                                    }
+                                    val handleText = if (user.username.startsWith("@")) user.username else "@${user.username}"
+                                    val subline = user.location.takeIf { it.isNotBlank() }
+                                        ?.let { "$handleText • $it" }
+                                        ?: handleText
+                                    Text(
+                                        text = subline,
+                                        fontSize = 14.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AppColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
 
-                                if (index < displayUsers.lastIndex) {
-                                    HorizontalDivider(color = AppColors.border.copy(alpha = 0.6f))
+                                if (currentUser.id != user.id && onFollow != null) {
+                                    Button(
+                                        onClick = { onFollow(user.id) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isFollowed) AppColors.bgChip else AppColors.primaryBlue,
+                                            contentColor = if (isFollowed) AppColors.textPrimary else Color.White
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .widthIn(min = 96.dp)
+                                            .height(40.dp)
+                                            .testTag("search_follow_user_${user.id}")
+                                    ) {
+                                        Text(
+                                            text = if (isFollowed) "Following" else "Follow",
+                                            fontSize = 14.5.sp,
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                // 2. VIDEOS & REELS RESULTS
-                if ((activeTab == "all" || activeTab == "videos") && filteredReels.isNotEmpty()) {
-                    item {
-                        SearchSectionCard(
-                            title = "Videos & Reels",
-                            count = filteredReels.size
-                        ) {
-                            val displayReels = if (activeTab == "videos") filteredReels else filteredReels.take(6)
-                            // 2-column or 3-column grid
+                        item(key = "section_people_spacer") {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .background(AppColors.bgScreen)
+                            )
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // 2. SECOND: GROUPS
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "groups") && filteredGroups.isNotEmpty()) {
+                        val displayGroups = if (activeTab == "groups") filteredGroups else filteredGroups.take(5)
+
+                        item(key = "section_groups_header") {
+                            SearchSectionHeader(
+                                title = "Groups",
+                                count = filteredGroups.size,
+                                showSeeAll = activeTab == "all" && filteredGroups.size > 5,
+                                onSeeAll = { activeTab = "groups" }
+                            )
+                        }
+
+                        items(displayGroups, key = { "search_group_${it.id}" }) { group ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .clickable { handleSelectGroup(group) }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                                    .testTag("search_group_row_${group.id}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val groupImg = group.profileImageUrl.ifBlank { group.coverImageUrl }
+                                if (groupImg.isNotBlank()) {
+                                    AsyncImage(
+                                        model = groupImg,
+                                        contentDescription = group.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .border(0.75.dp, AppColors.border, RoundedCornerShape(12.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(AppColors.bgBlueTint),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Groups,
+                                            contentDescription = group.name,
+                                            tint = AppColors.primaryBlue,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
+                                ) {
+                                    Text(
+                                        text = group.name,
+                                        fontSize = 17.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppColors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${if (group.isPrivate) "Private" else "Public"} • ${group.membersCount} members",
+                                        fontSize = 14.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AppColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Button(
+                                    onClick = { handleSelectGroup(group) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (AppColors.isLight) AppColors.bgBlueTint else AppColors.bgChip,
+                                        contentColor = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8)
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(40.dp)
+                                ) {
+                                    Text(
+                                        text = if (group.isMember) "Open" else "View",
+                                        fontSize = 14.5.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "section_groups_spacer") {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .background(AppColors.bgScreen)
+                            )
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // 3. THIRD: POSTS — FULL FEEDSCREEN POSTCARD 1:1
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "posts") && filteredPosts.isNotEmpty()) {
+                        item(key = "section_posts_header") {
+                            SearchSectionHeader(
+                                title = "Posts",
+                                count = filteredPosts.size,
+                                showSeeAll = false,
+                                onSeeAll = {}
+                            )
+                            HorizontalDivider(color = AppColors.border, thickness = 0.75.dp)
+                        }
+
+                        items(filteredPosts, key = { "search_post_${it.id}" }) { post ->
+                            val isAuthorFollowed = followingIds.contains(post.author.id) || post.author.isFollowing
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                WebPostCard(
+                                    post = post,
+                                    currentUser = currentUser,
+                                    isFollowing = isAuthorFollowed,
+                                    onFollowToggle = {
+                                        if (isGuest) onRequestAuth() else onFollow?.invoke(post.author.id)
+                                    },
+                                    onLike = {
+                                        if (isGuest) onRequestAuth() else onLikePost?.invoke(post.id)
+                                    },
+                                    onReact = { reaction ->
+                                        if (isGuest) onRequestAuth() else onReactPost?.invoke(post.id, reaction)
+                                    },
+                                    onComment = {
+                                        if (onCommentPost != null) onCommentPost(post) else onPostClick?.invoke(post)
+                                    },
+                                    onShare = {
+                                        shareSheetPost = post
+                                    },
+                                    onSave = {
+                                        if (isGuest) onRequestAuth() else onSavePost?.invoke(post.id)
+                                    },
+                                    onUserClick = {
+                                        onProfileClick(post.author.id)
+                                    },
+                                    onAuthorClick = { author ->
+                                        onProfileClick(author.id)
+                                    },
+                                    onOpenGallery = { imgs, idx ->
+                                        galleryImages = imgs
+                                        galleryIndex = idx
+                                        activePostForGallery = post
+                                    },
+                                    onOpenReactions = {
+                                        reactionsSheetPost = post
+                                    },
+                                    onOpenProduct = { product ->
+                                        if (onOpenProduct != null) onOpenProduct(product)
+                                        else onViewProduct?.invoke(product.id)
+                                    },
+                                    onOpenEvent = { event ->
+                                        onOpenEvent?.invoke(event)
+                                    },
+                                    onOpenGroup = { groupId ->
+                                        onOpenGroup?.invoke(groupId)
+                                    },
+                                    onPlayMusic = { song ->
+                                        onPlayMusic?.invoke(song)
+                                    },
+                                    onOpenVideo = { videoPost ->
+                                        onOpenVideoPost?.invoke(videoPost)
+                                    },
+                                    onStoryClick = { story ->
+                                        onStoryClick?.invoke(story)
+                                    },
+                                    onDeletePost = { postId ->
+                                        onDeletePost?.invoke(postId)
+                                    },
+                                    onEditPost = { postId, newText ->
+                                        onEditPost?.invoke(postId, newText)
+                                    },
+                                    onHidePost = { postId ->
+                                        onHidePost?.invoke(postId)
+                                    },
+                                    onReportPost = onReportPost,
+                                    onPushMore = onPushMore,
+                                    pushedPosts = pushedPosts,
+                                    allUsers = users,
+                                    onLikeComment = onLikeComment,
+                                    onRequestAuth = onRequestAuth,
+                                    onRsvpEvent = onRsvpEvent
+                                )
+
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .background(AppColors.bgScreen)
+                                )
+                            }
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // 4. VIDEOS & REELS (Shown after Posts in All or in Videos tab)
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "videos") && filteredReels.isNotEmpty()) {
+                        val displayReels = if (activeTab == "videos") filteredReels else filteredReels.take(6)
+
+                        item(key = "section_videos_header") {
+                            SearchSectionHeader(
+                                title = "Videos & Reels",
+                                count = filteredReels.size,
+                                showSeeAll = activeTab == "all" && filteredReels.size > 6,
+                                onSeeAll = { activeTab = "videos" }
+                            )
+                        }
+
+                        item(key = "section_videos_grid") {
                             val chunkedReels = displayReels.chunked(2)
                             Column(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 chunkedReels.forEach { rowItems ->
@@ -912,25 +1164,23 @@ fun SearchScreen(
                                                     modifier = Modifier.fillMaxSize()
                                                 )
 
-                                                // Top right play badge
                                                 Box(
                                                     modifier = Modifier
                                                         .padding(6.dp)
-                                                        .size(24.dp)
+                                                        .size(26.dp)
                                                         .align(Alignment.TopEnd)
                                                         .clip(CircleShape)
-                                                        .background(Color.Black.copy(alpha = 0.5f)),
+                                                        .background(Color.Black.copy(alpha = 0.55f)),
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Default.PlayArrow,
                                                         contentDescription = null,
                                                         tint = Color.White,
-                                                        modifier = Modifier.size(14.dp)
+                                                        modifier = Modifier.size(16.dp)
                                                     )
                                                 }
 
-                                                // Gradient scrim at bottom
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
@@ -943,7 +1193,6 @@ fun SearchScreen(
                                                         )
                                                 )
 
-                                                // Bottom caption and stats
                                                 Column(
                                                     modifier = Modifier
                                                         .align(Alignment.BottomStart)
@@ -951,309 +1200,147 @@ fun SearchScreen(
                                                 ) {
                                                     Text(
                                                         text = reel.caption.ifBlank { "Video Reel" },
-                                                        fontSize = 11.5.sp,
+                                                        fontSize = 12.sp,
                                                         fontFamily = InterFontFamily,
-                                                        fontWeight = FontWeight.Normal,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = Color.White,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Spacer(modifier = Modifier.height(2.dp))
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Text(
-                                                            text = reel.author.name,
-                                                            fontSize = 10.5.sp,
-                                                            fontFamily = InterFontFamily,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = Color(0xFF94A3B8),
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Visibility,
-                                                                contentDescription = null,
-                                                                tint = Color(0xFF94A3B8),
-                                                                modifier = Modifier.size(10.dp)
-                                                            )
-                                                            Text(
-                                                                text = "${reel.likesCount * 3 + 24}",
-                                                                fontSize = 10.sp,
-                                                                fontFamily = InterFontFamily,
-                                                                fontWeight = FontWeight.Normal,
-                                                                color = Color(0xFF94A3B8)
-                                                            )
-                                                        }
-                                                    }
+                                                    Text(
+                                                        text = reel.author.name,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = InterFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFFCBD5E1),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                             }
                                         }
 
-                                        // Balance uneven row
                                         if (rowItems.size == 1) {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
                             }
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .background(AppColors.bgScreen)
+                            )
                         }
                     }
-                }
 
-                // 3. GROUPS RESULTS
-                if ((activeTab == "all" || activeTab == "groups") && filteredGroups.isNotEmpty()) {
-                    item {
-                        SearchSectionCard(
-                            title = "Groups",
-                            count = filteredGroups.size
-                        ) {
-                            filteredGroups.forEachIndexed { index, group ->
-                                Row(
+                    // --------------------------------------------------------
+                    // 5. MARKETPOINT RESULTS
+                    // --------------------------------------------------------
+                    if ((activeTab == "all" || activeTab == "marketplace") && filteredProducts.isNotEmpty()) {
+                        val displayProducts = if (activeTab == "marketplace") filteredProducts else filteredProducts.take(4)
+
+                        item(key = "section_market_header") {
+                            SearchSectionHeader(
+                                title = "MarketPoint",
+                                count = filteredProducts.size,
+                                showSeeAll = activeTab == "all" && filteredProducts.size > 4,
+                                onSeeAll = { activeTab = "marketplace" }
+                            )
+                        }
+
+                        items(displayProducts, key = { "search_product_${it.id}" }) { product ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(AppColors.bgCard)
+                                    .clickable {
+                                        recordSearch(
+                                            product.title,
+                                            "query",
+                                            product.id,
+                                            product.title,
+                                            "${product.currency} ${product.price.toLong()}",
+                                            product.imageUrl
+                                        )
+                                        if (onOpenProduct != null) onOpenProduct(product)
+                                        else onViewProduct?.invoke(product.id)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AsyncImage(
+                                    model = product.imageUrl,
+                                    contentDescription = product.title,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { handleSelectGroup(group) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        val groupImg = group.profileImageUrl.ifBlank { group.coverImageUrl }
-                                        AsyncImage(
-                                            model = groupImg,
-                                            contentDescription = group.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .border(1.dp, AppColors.border, RoundedCornerShape(12.dp))
-                                        )
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(0.75.dp, AppColors.border, RoundedCornerShape(10.dp))
+                                )
 
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = group.name,
-                                                fontSize = 14.5.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                color = AppColors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${group.membersCount} members • ${if (group.isPrivate) "Private" else "Public"} Group",
-                                                fontSize = 12.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Normal,
-                                                color = AppColors.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
+                                Spacer(modifier = Modifier.width(12.dp))
 
-                                    Surface(
-                                        color = if (AppColors.isLight) AppColors.bgBlueTint else AppColors.bgChip,
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { handleSelectGroup(group) }
-                                    ) {
-                                        Text(
-                                            text = "View",
-                                            fontSize = 12.sp,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-
-                                if (index < filteredGroups.lastIndex) {
-                                    HorizontalDivider(color = AppColors.border.copy(alpha = 0.6f))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. POSTS RESULTS
-                if ((activeTab == "all" || activeTab == "posts") && filteredPosts.isNotEmpty()) {
-                    item {
-                        SearchSectionCard(
-                            title = "Posts",
-                            count = filteredPosts.size
-                        ) {
-                            val displayPosts = if (activeTab == "posts") filteredPosts else filteredPosts.take(5)
-                            displayPosts.forEachIndexed { index, post ->
                                 Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            recordSearch(
-                                                post.content.take(40).ifBlank { "Post" },
-                                                "query",
-                                                post.id,
-                                                null,
-                                                null,
-                                                null
-                                            )
-                                            onPostClick?.invoke(post)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(bottom = 6.dp)
-                                    ) {
-                                        AsyncImage(
-                                            model = post.author.profileImageUrl,
-                                            contentDescription = post.author.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                        )
+                                    Text(
+                                        text = product.title,
+                                        fontSize = 16.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppColors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${product.currency} %,d".format(product.price.toLong()),
+                                        fontSize = 14.5.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppColors.primaryBlue
+                                    )
+                                    if (product.location.isNotBlank()) {
                                         Text(
-                                            text = post.author.name,
+                                            text = product.location,
                                             fontSize = 12.5.sp,
                                             fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            color = AppColors.textPrimary
-                                        )
-                                        Text(
-                                            text = post.timestamp,
-                                            fontSize = 11.sp,
-                                            fontFamily = InterFontFamily,
                                             fontWeight = FontWeight.Normal,
-                                            color = AppColors.textSecondary
+                                            color = AppColors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-
-                                    Text(
-                                        text = post.content,
-                                        fontSize = 13.5.sp,
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Normal,
-                                        color = AppColors.textBody,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        lineHeight = 18.sp
-                                    )
                                 }
 
-                                if (index < displayPosts.lastIndex) {
-                                    HorizontalDivider(color = AppColors.border.copy(alpha = 0.6f))
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. MARKETPLACE RESULTS
-                if ((activeTab == "all" || activeTab == "marketplace") && filteredProducts.isNotEmpty()) {
-                    item {
-                        SearchSectionCard(
-                            title = "Marketplace",
-                            count = filteredProducts.size
-                        ) {
-                            val displayProducts = if (activeTab == "marketplace") filteredProducts else filteredProducts.take(4)
-                            displayProducts.forEachIndexed { index, product ->
-                                Row(
+                                Button(
+                                    onClick = {
+                                        if (onOpenProduct != null) onOpenProduct(product)
+                                        else onViewProduct?.invoke(product.id)
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (AppColors.isLight) AppColors.bgBlueTint else AppColors.bgChip,
+                                        contentColor = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8)
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            recordSearch(
-                                                product.title,
-                                                "query",
-                                                product.id,
-                                                product.title,
-                                                "${product.currency} ${product.price.toLong()}",
-                                                product.imageUrl
-                                            )
-                                            onViewProduct?.invoke(product.id)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        .minimumInteractiveComponentSize()
+                                        .height(40.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        AsyncImage(
-                                            model = product.imageUrl,
-                                            contentDescription = product.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(52.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .border(1.dp, AppColors.border, RoundedCornerShape(10.dp))
-                                        )
-
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = product.title,
-                                                fontSize = 14.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = AppColors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${product.currency} %,d".format(product.price.toLong()),
-                                                fontSize = 13.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8)
-                                            )
-                                            Text(
-                                                text = product.location,
-                                                fontSize = 11.5.sp,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Normal,
-                                                color = AppColors.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        color = if (AppColors.isLight) AppColors.bgBlueTint else AppColors.primaryBlue.copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.primaryBlue.copy(alpha = if (AppColors.isLight) 0.25f else 0.4f)),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onViewProduct?.invoke(product.id) }
-                                    ) {
-                                        Text(
-                                            text = "View",
-                                            fontSize = 12.sp,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-
-                                if (index < displayProducts.lastIndex) {
-                                    HorizontalDivider(color = AppColors.border.copy(alpha = 0.6f))
+                                    Text(
+                                        text = "View",
+                                        fontSize = 14.5.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
@@ -1261,11 +1348,142 @@ fun SearchScreen(
                 }
             }
         }
+
+        // Full-Screen Gallery Viewer Modal (matches FeedScreen 1:1)
+        if (galleryImages.isNotEmpty() && activePostForGallery != null) {
+            val liveGalleryPost = posts.find { it.id == activePostForGallery!!.id } ?: activePostForGallery!!
+            GalleryViewerDialog(
+                images = galleryImages,
+                initialIndex = galleryIndex,
+                post = liveGalleryPost,
+                onDismiss = {
+                    galleryImages = emptyList()
+                    activePostForGallery = null
+                },
+                onLike = {
+                    if (isGuest) onRequestAuth() else onLikePost?.invoke(liveGalleryPost.id)
+                },
+                onReact = { reaction ->
+                    if (isGuest) onRequestAuth() else onReactPost?.invoke(liveGalleryPost.id, reaction)
+                },
+                onComment = {
+                    galleryImages = emptyList()
+                    activePostForGallery = null
+                    if (onCommentPost != null) onCommentPost(liveGalleryPost) else onPostClick?.invoke(liveGalleryPost)
+                },
+                onShare = {
+                    galleryImages = emptyList()
+                    activePostForGallery = null
+                    shareSheetPost = liveGalleryPost
+                },
+                onSave = {
+                    if (isGuest) onRequestAuth() else onSavePost?.invoke(liveGalleryPost.id)
+                },
+                onReportPost = { postId, reason ->
+                    onReportPost?.invoke(postId, reason)
+                }
+            )
+        }
+
+        // Reactions Sheet Modal
+        reactionsSheetPost?.let { selectedPost ->
+            val livePost = posts.find { it.id == selectedPost.id } ?: selectedPost
+            ReactionsSheetDialog(
+                post = livePost,
+                allUsers = users,
+                onDismiss = { reactionsSheetPost = null },
+                onUserClick = { clickedUser ->
+                    reactionsSheetPost = null
+                    onProfileClick(clickedUser.id)
+                }
+            )
+        }
+
+        // Share Bottom Sheet Modal
+        shareSheetPost?.let { selectedPost ->
+            ShareBottomSheetDialog(
+                post = selectedPost,
+                onDismiss = { shareSheetPost = null },
+                onShareToFeed = {
+                    shareSheetPost = null
+                    if (isGuest) onRequestAuth() else onSharePost?.invoke(selectedPost.id)
+                },
+                onShareToGroup = {
+                    shareSheetPost = null
+                    if (isGuest) onRequestAuth() else onSharePost?.invoke(selectedPost.id)
+                },
+                onSendMessage = {
+                    shareSheetPost = null
+                    if (isGuest) onRequestAuth() else onSharePost?.invoke(selectedPost.id)
+                },
+                onCopyLink = {
+                    shareSheetPost = null
+                    if (isGuest) onRequestAuth() else onSharePost?.invoke(selectedPost.id)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchSectionHeader(
+    title: String,
+    count: Int,
+    showSeeAll: Boolean,
+    onSeeAll: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(AppColors.bgCard)
+            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 18.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = AppColors.textPrimary
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AppColors.bgInput)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = count.toString(),
+                    fontSize = 12.5.sp,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppColors.textSecondary
+                )
+            }
+        }
+
+        if (showSeeAll) {
+            TextButton(onClick = onSeeAll) {
+                Text(
+                    text = "See all",
+                    fontSize = 14.5.sp,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppColors.primaryBlue
+                )
+            }
+        }
     }
 }
 
 /**
- * Filter tab button
+ * Shaded pill filter tab matching Feathered's modern design language.
  */
 @Composable
 private fun SearchFilterTab(
@@ -1273,73 +1491,30 @@ private fun SearchFilterTab(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (isSelected) AppColors.primaryBlue else AppColors.bgCard,
-        border = if (isSelected) null else androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-        modifier = Modifier.height(30.dp)
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Medium,
-                color = if (isSelected) Color.White else AppColors.textSecondary
-            )
-        }
+    val unselectedShade = if (AppColors.isLight) {
+        Color(0xFF0F172A).copy(alpha = 0.065f)
+    } else {
+        Color.White.copy(alpha = 0.09f)
     }
-}
 
-/**
- * Container card for search result sections
- */
-@Composable
-private fun SearchSectionCard(
-    title: String,
-    count: Int,
-    content: @Composable () -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (isSelected) AppColors.primaryBlue else unselectedShade)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 8.dp)
     ) {
-        Column {
-            // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (AppColors.isLight) AppColors.bgCardElevated else AppColors.bgSurface)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title.uppercase(),
-                    fontSize = 12.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AppColors.textSecondary,
-                    letterSpacing = 0.8.sp
-                )
-                Text(
-                    text = "$count found",
-                    fontSize = 11.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    color = AppColors.textMuted
-                )
-            }
-            HorizontalDivider(color = AppColors.border)
-
-            content()
-        }
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontFamily = InterFontFamily,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            color = if (isSelected) Color.White else AppColors.textPrimary
+        )
     }
 }
 
@@ -1351,7 +1526,6 @@ private fun OptInFlowRowWrapper(
     topics: List<String>,
     onTopicClick: (String) -> Unit
 ) {
-    // FlowRow from androidx.compose.foundation.layout is standard in Compose BOM
     @OptIn(ExperimentalLayoutApi::class)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1362,20 +1536,20 @@ private fun OptInFlowRowWrapper(
             Surface(
                 onClick = { onTopicClick(tag) },
                 shape = RoundedCornerShape(20.dp),
-                color = AppColors.bgCard,
-                border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-                modifier = Modifier.height(34.dp)
+                color = AppColors.bgInput,
+                border = BorderStroke(0.75.dp, AppColors.border.copy(alpha = 0.6f)),
+                modifier = Modifier.minimumInteractiveComponentSize()
             ) {
                 Box(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = tag,
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = AppColors.textBody
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppColors.textPrimary
                     )
                 }
             }

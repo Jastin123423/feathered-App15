@@ -101,7 +101,8 @@ fun SeamlessImage(
     priority: ImagePriority = ImagePriority.AUTO,
     contentScale: ContentScale = ContentScale.Crop,
     shape: Shape = RectangleShape,
-    onLoad: (() -> Unit)? = null
+    onLoad: (() -> Unit)? = null,
+    onAspectRatioDetected: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
 
@@ -189,9 +190,20 @@ fun SeamlessImage(
                 contentScale = contentScale,
                 onState = { state ->
                     if (state is AsyncImagePainter.State.Success) {
-                        val size = state.painter.intrinsicSize
-                        if (size.width > 0f && size.height > 0f && aspectRatio == null) {
-                            detectedRatio = (size.width / size.height).coerceIn(0.56f, 2.4f)
+                        val drawable = state.result.drawable
+                        val dw = drawable.intrinsicWidth.toFloat()
+                        val dh = drawable.intrinsicHeight.toFloat()
+                        val naturalRatio = if (dw > 0f && dh > 0f) {
+                            dw / dh
+                        } else {
+                            val size = state.painter.intrinsicSize
+                            if (size.width > 0f && size.height > 0f) size.width / size.height else null
+                        }
+                        if (naturalRatio != null && naturalRatio > 0f) {
+                            onAspectRatioDetected?.invoke(naturalRatio)
+                            if (aspectRatio == null) {
+                                detectedRatio = naturalRatio.coerceIn(0.56f, 2.4f)
+                            }
                         }
                         if (!isHighLoaded) {
                             isHighLoaded = true
@@ -230,7 +242,8 @@ fun SeamlessImage(
     priority: ImagePriority = ImagePriority.AUTO,
     contentScale: ContentScale = ContentScale.Crop,
     shape: Shape = RectangleShape,
-    onLoad: (() -> Unit)? = null
+    onLoad: (() -> Unit)? = null,
+    onAspectRatioDetected: ((Float) -> Unit)? = null
 ) {
     SeamlessImage(
         urls = ImageVersions.fromUrl(url),
@@ -240,6 +253,7 @@ fun SeamlessImage(
         priority = priority,
         contentScale = contentScale,
         shape = shape,
-        onLoad = onLoad
+        onLoad = onLoad,
+        onAspectRatioDetected = onAspectRatioDetected
     )
 }

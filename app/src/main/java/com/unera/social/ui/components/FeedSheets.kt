@@ -412,7 +412,7 @@ fun GalleryViewerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: Close (X) designed like Stories (no shade, visually matching the 26dp 3-dot stack inside 48dp target)
+                    // Left: Close (X) sized to match reaction, comment, and share icons (22dp inside 48dp touch target)
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
@@ -423,35 +423,26 @@ fun GalleryViewerDialog(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
                             tint = Color.White,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
 
-                    // Right: Vertical Three White Bold Dots Menu (Save & Report Post)
+                    // Right: Vertical Three Dots Menu (Save & Report Post) matched to 22dp icon size
                     Box {
-                        Box(
+                        IconButton(
+                            onClick = { showMoreMenu = true },
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable { showMoreMenu = true }
-                                .testTag("gallery_more_menu_btn"),
-                            contentAlignment = Alignment.Center
+                                .testTag("gallery_more_menu_btn")
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                repeat(3) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More options",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
                         DropdownMenu(

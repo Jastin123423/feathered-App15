@@ -74,7 +74,7 @@ fun MediaGrid(
     modifier: Modifier = Modifier,
     onOpen: ((String) -> Unit)? = null,
     onImageClick: ((Int) -> Unit)? = null,
-    maxHeight: Dp = 540.dp,
+    maxHeight: Dp = 580.dp,
     gap: Dp = 2.dp,
     enableInternalPreview: Boolean = true
 ) {
@@ -99,12 +99,15 @@ fun MediaGrid(
     ) {
         when (media.size) {
             1 -> {
-                // Single image layout - edge-to-edge (0 left, 0 right) with natural aspect ratio support
+                // Single image layout - preserves natural aspect ratio without excessive zooming/cropping
                 val item = media[0]
                 val displayUrl = item.full ?: item.feed ?: item.url
-                val aspectRatio = if (item.width != null && item.height != null && item.width > 0 && item.height > 0) {
-                    item.width.toFloat() / item.height.toFloat()
-                } else null
+                val metaRatio = remember(item.width, item.height) {
+                    if (item.width != null && item.height != null && item.width > 0 && item.height > 0) {
+                        item.width.toFloat() / item.height.toFloat()
+                    } else null
+                }
+                var naturalRatio by remember(displayUrl, metaRatio) { mutableStateOf(metaRatio) }
 
                 val versions = item.versions ?: ImageVersions(
                     original = displayUrl,
@@ -113,30 +116,51 @@ fun MediaGrid(
                     low = item.thumb ?: item.url
                 )
 
-                val effectiveRatio = aspectRatio?.coerceIn(0.65f, 1.91f)
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (effectiveRatio != null) {
-                                Modifier.aspectRatio(effectiveRatio, matchHeightConstraintsFirst = false)
-                            } else {
-                                Modifier.heightIn(min = 220.dp, max = maxHeight)
-                            }
-                        )
-                        .heightIn(max = maxHeight)
                         .clipToBounds()
                         .clickable { handleClick(displayUrl, 0) }
                         .testTag("media_grid_item_0")
                 ) {
-                    SeamlessImage(
-                        urls = versions,
-                        contentDescription = item.alt ?: "Post image",
-                        contentScale = ContentScale.Crop,
+                    val rawRatio = naturalRatio
+                    val targetRatio = (rawRatio ?: 1.15f).coerceIn(0.68f, 2.1f)
+                    val idealHeight = (maxWidth / targetRatio).coerceIn(180.dp, maxHeight)
+                    val renderedRatio = if (idealHeight > 0.dp) maxWidth / idealHeight else targetRatio
+                    val zoomFactor = if (rawRatio != null && rawRatio > 0f) {
+                        maxOf(renderedRatio / rawRatio, rawRatio / renderedRatio)
+                    } else {
+                        1f
+                    }
+                    // Keep natural edge-to-edge framing for normal photos, and switch to Fit if crop would zoom too much
+                    val scaleMode = if (rawRatio != null && zoomFactor > 1.22f) {
+                        ContentScale.Fit
+                    } else {
+                        ContentScale.Crop
+                    }
+
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds()
-                    )
+                            .fillMaxWidth()
+                            .height(idealHeight)
+                            .background(AppColors.bgCardElevated)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        SeamlessImage(
+                            urls = versions,
+                            contentDescription = item.alt ?: "Post image",
+                            contentScale = scaleMode,
+                            onAspectRatioDetected = { detected ->
+                                if (naturalRatio == null && detected > 0f) {
+                                    naturalRatio = detected
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                        )
+                    }
                 }
             }
 
@@ -365,7 +389,7 @@ fun MediaGrid(
     modifier: Modifier = Modifier,
     onOpen: ((String) -> Unit)? = null,
     onImageClick: ((Int) -> Unit)? = null,
-    maxHeight: Dp = 540.dp,
+    maxHeight: Dp = 580.dp,
     gap: Dp = 2.dp,
     enableInternalPreview: Boolean = true
 ) {
@@ -524,7 +548,7 @@ fun MediaPreviewModal(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close preview",
                         tint = Color.White,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }

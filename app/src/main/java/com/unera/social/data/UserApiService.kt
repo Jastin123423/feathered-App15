@@ -29,13 +29,14 @@ object UserApiService {
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) Feathered/1.0"
 
     /**
-     * GET /api/suggestions?user_id={userId}&limit={limit}
+     * GET /api/suggestions?user_id={userId}&limit={limit}&offset={offset}
      * Fetches live "People You May Know" suggestions from the database.
      */
-    suspend fun fetchSuggestions(userId: Long, limit: Int = 20): List<User> = withContext(Dispatchers.IO) {
+    suspend fun fetchSuggestions(userId: Long, limit: Int = 20, offset: Int = 0): List<User> = withContext(Dispatchers.IO) {
         val result = mutableListOf<User>()
         try {
-            val url = URL("$BASE_URL/api/suggestions?user_id=$userId&limit=$limit")
+            val offsetQuery = if (offset > 0) "&offset=$offset" else ""
+            val url = URL("$BASE_URL/api/suggestions?user_id=$userId&limit=$limit$offsetQuery")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10000
@@ -72,13 +73,14 @@ object UserApiService {
     }
 
     /**
-     * GET /api/users?limit={limit}
+     * GET /api/users?limit={limit}&offset={offset}
      * Fetches real registered users from the database.
      */
-    suspend fun fetchLiveUsers(limit: Int = 50): List<User> = withContext(Dispatchers.IO) {
+    suspend fun fetchLiveUsers(limit: Int = 50, offset: Int = 0): List<User> = withContext(Dispatchers.IO) {
         val result = mutableListOf<User>()
         try {
-            val url = URL("$BASE_URL/api/users?limit=$limit")
+            val offsetQuery = if (offset > 0) "&offset=$offset" else ""
+            val url = URL("$BASE_URL/api/users?limit=$limit$offsetQuery")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10000

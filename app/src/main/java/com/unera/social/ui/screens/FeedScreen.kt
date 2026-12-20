@@ -1971,13 +1971,27 @@ fun WebPostCard(
                     )
                 } else if (sharedMediaList.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
+                    val sharedMediaItems = remember(sharedMediaList, post.sharedPost.mediaMeta) {
+                        sharedMediaList.mapIndexed { idx, url ->
+                            val meta = post.sharedPost.mediaMeta.getOrNull(idx)
+                            com.unera.social.ui.components.MediaItem(
+                                url = url,
+                                alt = "Photo ${idx + 1}",
+                                thumb = meta?.thumb ?: meta?.thumbnailUrl,
+                                feed = meta?.feed ?: meta?.resolution720,
+                                full = meta?.full ?: meta?.resolution1080 ?: meta?.original,
+                                width = meta?.width,
+                                height = meta?.height
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clipToBounds()
                     ) {
-                        MediaGrid(
-                            images = sharedMediaList,
+                        com.unera.social.ui.components.MediaGrid(
+                            media = sharedMediaItems,
                             onImageClick = { idx -> onOpenGallery(sharedMediaList, idx) }
                         )
                     }
@@ -2095,13 +2109,27 @@ fun WebPostCard(
                         )
                     } else if (mediaList.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
+                        val postMediaItems = remember(mediaList, post.mediaMeta) {
+                            mediaList.mapIndexed { idx, url ->
+                                val meta = post.mediaMeta.getOrNull(idx)
+                                com.unera.social.ui.components.MediaItem(
+                                    url = url,
+                                    alt = "Photo ${idx + 1}",
+                                    thumb = meta?.thumb ?: meta?.thumbnailUrl,
+                                    feed = meta?.feed ?: meta?.resolution720,
+                                    full = meta?.full ?: meta?.resolution1080 ?: meta?.original,
+                                    width = meta?.width,
+                                    height = meta?.height
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clipToBounds()
                         ) {
-                            MediaGrid(
-                                images = mediaList,
+                            com.unera.social.ui.components.MediaGrid(
+                                media = postMediaItems,
                                 onImageClick = { idx -> onOpenGallery(mediaList, idx) }
                             )
                         }

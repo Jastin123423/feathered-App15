@@ -48,8 +48,11 @@ import com.unera.social.ui.components.GalleryViewerDialog
 import com.unera.social.ui.components.ReactionsSheetDialog
 import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.TextPostBackgroundView
+import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import java.util.Calendar
 
 // ============================================================
@@ -66,35 +69,58 @@ data class SuggestedUserItem(
 fun SuggestedProfilesPage(
     currentUser: User,
     users: List<User>,
+    isLoading: Boolean = false,
+    isLoadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     onFollow: (Long) -> Unit,
     onProfileClick: (Long) -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var hiddenUserIds by remember { mutableStateOf(setOf<Long>()) }
+    val listState = rememberLazyListState()
 
-    val availableUsers = remember(users, currentUser, hiddenUserIds) {
+    val availableUsers = remember(users, currentUser) {
         users.filter { u ->
-            u.id != currentUser.id && !hiddenUserIds.contains(u.id)
+            u.id != currentUser.id
         }.map { u ->
-            var score = 0
-            val reason = if (u.location == currentUser.location) {
-                score += 5
+            val reason = if (
+                u.location.isNotBlank() &&
+                currentUser.location.isNotBlank() &&
+                u.location.equals(currentUser.location, ignoreCase = true)
+            ) {
                 "Near you in ${u.location.split(",").firstOrNull()?.trim() ?: u.location}"
             } else {
                 "Suggested for you"
             }
-            SuggestedUserItem(user = u, score = score, reason = reason)
-        }.sortedByDescending { it.score }
+            SuggestedUserItem(user = u, score = 0, reason = reason)
+        }
+    }
+
+    // Show initial 10 profiles, then request 10 more infinitely as the user scrolls to the bottom
+    LaunchedEffect(listState, availableUsers.size, hasMore, isLoadingMore, isLoading) {
+        if (!hasMore || isLoadingMore || isLoading || availableUsers.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val hasScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            totalItems > 0 && hasScrolled && lastVisibleIndex >= totalItems - 1
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                onLoadMore()
+            }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(AppColors.bgScreen)
+            .background(AppColors.bgSurface)
             .testTag("suggested_profiles_page")
     ) {
-        // Header matching web: flex items-center gap-3 mb-6
+        // Keep existing Feathered header
         Surface(
             color = AppColors.headerBg,
             modifier = Modifier.fillMaxWidth()
@@ -104,25 +130,29 @@ fun SuggestedProfilesPage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(64.dp)
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (onBack != null) {
                         IconButton(
                             onClick = onBack,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(AppColors.headerIconBg)
-                                .testTag("discover_people_back_btn")
+                            modifier = Modifier.testTag("discover_people_back_btn")
                         ) {
-                            Icon(
-                                imageVector = FeatheredIcons.BackChevron,
-                                contentDescription = "Back",
-                                tint = AppColors.headerIconTint,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(AppColors.headerIconBg)
+                            ) {
+                                Icon(
+                                    imageVector = FeatheredIcons.BackChevron,
+                                    contentDescription = "Back",
+                                    tint = AppColors.headerIconTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -138,144 +168,166 @@ fun SuggestedProfilesPage(
             }
         }
 
-        if (availableUsers.isNotEmpty()) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 280.dp),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(availableUsers, key = { it.user.id }) { item ->
-                    val user = item.user
-                    val isFollowed = user.isFollowing
+        when {
+            isLoading && availableUsers.isEmpty() -> {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    CircularProgressIndicator(
+                        color = AppColors.primaryBlue,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = AppColors.bgCard,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            val hasCardCover = user.coverImageUrl.isNotBlank() &&
-                                !user.coverImageUrl.equals("null", ignoreCase = true) &&
-                                !user.coverImageUrl.equals("undefined", ignoreCase = true) &&
-                                user.coverImageUrl != "https://images.unsplash.com/photo-1579546929518-9e396f3cc809?w=1200"
+            availableUsers.isNotEmpty() -> {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("discover_people_list")
+                ) {
+                    items(availableUsers, key = { it.user.id }) { item ->
+                        val user = item.user
+                        val isFollowed = user.isFollowing
+
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onProfileClick(user.id) }
+                                .padding(horizontal = 16.dp, vertical = 11.dp)
+                                .testTag("discover_profile_row_${user.id}")
+                        ) {
+                            // Profile image on the left, vertically centered with the row
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(84.dp)
-                                    .background(Color.Black)
+                                    .align(Alignment.CenterVertically)
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .border(0.75.dp, AppColors.border.copy(alpha = 0.7f), CircleShape)
                             ) {
-                                if (hasCardCover) {
-                                    AsyncImage(
-                                        model = user.coverImageUrl,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .offset(x = 16.dp, y = 28.dp)
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(AppColors.bgCard)
-                                        .border(4.dp, AppColors.bgCard, CircleShape)
-                                        .clickable { onProfileClick(user.id) }
-                                ) {
-                                    FeatheredAvatar(
-                                        imageUrl = user.profileImageUrl,
-                                        name = user.name,
-                                        size = 64.dp,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
+                                FeatheredAvatar(
+                                    imageUrl = user.profileImageUrl,
+                                    name = user.name,
+                                    size = 56.dp,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
 
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            // Name in front of avatar, with suggested subtitle directly below name
                             Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 36.dp, bottom = 16.dp)
+                                    .weight(1f)
+                                    .align(Alignment.CenterVertically)
+                                    .padding(end = 12.dp)
                             ) {
-                                Text(
-                                    text = user.name,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = AppColors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clickable { onProfileClick(user.id) }
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = user.name,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 19.sp,
+                                        lineHeight = 24.sp,
+                                        color = AppColors.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (user.isVerified) {
+                                        VerifiedBadge(size = 16.dp)
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(2.dp))
 
                                 Text(
-                                    text = "@${user.username}",
-                                    fontSize = 12.sp,
+                                    text = item.reason,
+                                    fontSize = 15.sp,
+                                    lineHeight = 19.sp,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Normal,
                                     color = AppColors.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
 
-                                Spacer(modifier = Modifier.height(4.dp))
-
+                            // Follow button positioned in front of the name on the right
+                            Button(
+                                onClick = { onFollow(user.id) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isFollowed) AppColors.bgChip else AppColors.primaryBlue,
+                                    contentColor = if (isFollowed) AppColors.textPrimary else Color.White
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                                elevation = ButtonDefaults.buttonElevation(
+                                    defaultElevation = 0.dp,
+                                    pressedElevation = 0.dp
+                                ),
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .widthIn(min = 114.dp)
+                                    .height(44.dp)
+                                    .testTag("follow_user_${user.id}")
+                            ) {
                                 Text(
-                                    text = item.reason,
-                                    fontSize = 12.sp,
+                                    text = if (isFollowed) "Following" else "Follow",
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    color = AppColors.textMuted,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    softWrap = false
                                 )
+                            }
+                        }
+                    }
 
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                Button(
-                                    onClick = { onFollow(user.id) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isFollowed) AppColors.bgChip else AppColors.primaryBlue,
-                                        contentColor = if (isFollowed) AppColors.textPrimary else Color.White
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(40.dp)
-                                        .testTag("follow_user_${user.id}")
-                                ) {
-                                    Text(
-                                        text = if (isFollowed) "Following" else "Follow",
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp
-                                    )
-                                }
+                    if (isLoadingMore) {
+                        item(key = "discover_profiles_loading_more") {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 18.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = AppColors.primaryBlue,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(26.dp)
+                                )
                             }
                         }
                     }
                 }
             }
-        } else {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp)
-            ) {
-                Text(
-                    text = "No new suggestions at the moment.",
-                    color = AppColors.textSecondary,
-                    fontSize = 15.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.Center
-                )
+
+            else -> {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp)
+                ) {
+                    Text(
+                        text = "No new suggestions at the moment.",
+                        color = AppColors.textSecondary,
+                        fontSize = 15.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }

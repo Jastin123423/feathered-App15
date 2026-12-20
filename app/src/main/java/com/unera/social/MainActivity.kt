@@ -338,7 +338,6 @@ fun FeatheredApp(
                     FeatheredBottomNav(
                         currentScreen = uiState.currentScreen,
                         unreadMessagesCount = unreadMessagesCount,
-                        marketplaceBadgeCount = uiState.products.size.coerceAtMost(99),
                         loadingState = navLoadingState,
                         onTabSelected = { selectedScreen ->
                             if (selectedScreen == Screen.MESSAGES && (uiState.isGuest || !uiState.isLoggedIn)) {
@@ -681,13 +680,20 @@ fun FeatheredApp(
                 Screen.DISCOVER_PEOPLE -> {
                     SuggestedProfilesPage(
                         currentUser = uiState.currentUser,
-                        users = (uiState.peopleYouMayKnow + uiState.users).distinctBy { it.id },
+                        users = uiState.discoverProfiles,
+                        isLoading = uiState.isDiscoverProfilesLoading,
+                        isLoadingMore = uiState.isLoadingMoreDiscoverProfiles,
+                        hasMore = uiState.hasMoreDiscoverProfiles,
+                        onLoadMore = { viewModel.loadMoreDiscoverProfiles() },
                         onFollow = { viewModel.toggleFollowUser(it) },
                         onProfileClick = { userId ->
-                            val targetUser = uiState.users.find { it.id == userId }
+                            val targetUser = uiState.discoverProfiles.find { it.id == userId }
+                                ?: uiState.users.find { it.id == userId }
                                 ?: uiState.peopleYouMayKnow.find { it.id == userId }
                             if (targetUser != null) {
                                 viewModel.openUserProfile(targetUser)
+                            } else {
+                                viewModel.openUserProfileById(userId)
                             }
                         },
                         onBack = { viewModel.setScreen(Screen.FEED) },
@@ -1063,12 +1069,14 @@ fun FeatheredApp(
                             viewModel.navigateBack()
                         }
                     },
-                    users = uiState.users,
+                    users = (uiState.users + uiState.peopleYouMayKnow + uiState.discoverProfiles).distinctBy { it.id },
                     posts = uiState.posts,
                     reels = uiState.reels,
-                    groups = uiState.groups,
+                    groups = (uiState.groups + uiState.groupSuggestions).distinctBy { it.id },
                     marketplaceItems = uiState.products,
                     currentUser = uiState.currentUser,
+                    isGuest = uiState.isGuest,
+                    onRequestAuth = { viewModel.openAuth("login") },
                     onProfileClick = { userId ->
                         viewModel.setShowSearchDialog(false)
                         viewModel.openUserProfileById(userId)
@@ -1086,13 +1094,56 @@ fun FeatheredApp(
                         viewModel.setScreen(Screen.REELS)
                     },
                     onPostClick = { post ->
-                        viewModel.setShowSearchDialog(false)
                         viewModel.setSelectedPostForComments(post)
                     },
                     onViewProduct = { productId ->
                         viewModel.setShowSearchDialog(false)
                         viewModel.openProductById(productId)
                     },
+                    onLikePost = { viewModel.toggleLikePost(it) },
+                    onReactPost = { postId, reaction -> viewModel.reactToPost(postId, reaction) },
+                    onCommentPost = { post -> viewModel.setSelectedPostForComments(post) },
+                    onSharePost = { postId -> viewModel.sharePost(postId) },
+                    onSavePost = { postId -> viewModel.toggleSavePost(postId) },
+                    onOpenProduct = { product ->
+                        viewModel.setShowSearchDialog(false)
+                        viewModel.setSelectedProductForDetail(product)
+                    },
+                    onOpenEvent = { _ ->
+                        viewModel.setShowSearchDialog(false)
+                        viewModel.setScreen(Screen.EVENTS)
+                    },
+                    onPlayMusic = { song ->
+                        val track = com.unera.social.model.AudioTrack(
+                            id = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            url = song.audioUrl,
+                            cover = song.cover,
+                            duration = song.durationSeconds,
+                            uploaderId = song.uploaderId,
+                            type = "music",
+                            isVerified = song.isVerified,
+                            likesCount = song.stats.likes
+                        )
+                        viewModel.playTrack(track)
+                    },
+                    onOpenVideoPost = { videoPost ->
+                        viewModel.setShowSearchDialog(false)
+                        viewModel.openVideoReel(videoPost)
+                    },
+                    onStoryClick = { story ->
+                        viewModel.setShowSearchDialog(false)
+                        viewModel.setSelectedStory(story)
+                    },
+                    onDeletePost = { viewModel.deletePost(it) },
+                    onEditPost = { id, text -> viewModel.editPost(id, text) },
+                    onHidePost = { viewModel.hidePost(it) },
+                    onReportPost = { id, reason -> viewModel.reportPost(id, reason) },
+                    onPushMore = { viewModel.pushMore(it) },
+                    pushedPosts = uiState.pushedPosts,
+                    onLikeComment = { postId, commentId -> viewModel.likeComment(postId, commentId) },
+                    onRsvpEvent = { id, target, prev -> viewModel.rsvpEvent(id, target, prev) },
                     modifier = screenModifier
                 )
             }

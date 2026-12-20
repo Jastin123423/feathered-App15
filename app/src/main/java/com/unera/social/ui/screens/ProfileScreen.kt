@@ -1060,28 +1060,55 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Horizontal Navigation Tabs (Posts, Videos, Music, Market, Photos, About, Followers)
-                    ScrollableTabRow(
-                        selectedTabIndex = availableTabs.indexOf(selectedTab).coerceAtLeast(0),
-                        containerColor = AppColors.bgCard,
-                        contentColor = AppColors.primaryBlue,
-                        edgePadding = 0.dp,
-                        divider = { HorizontalDivider(color = AppColors.border) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AppColors.bgCard)
                     ) {
-                        availableTabs.forEach { tab ->
-                            Tab(
-                                selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
-                                text = {
+                        val unselectedTabShade = if (AppColors.isLight) {
+                            Color(0xFF0F172A).copy(alpha = 0.065f)
+                        } else {
+                            Color.White.copy(alpha = 0.09f)
+                        }
+                        val selectedTabShade = if (AppColors.isLight) {
+                            AppColors.primaryBlue.copy(alpha = 0.14f)
+                        } else {
+                            AppColors.primaryBlue.copy(alpha = 0.24f)
+                        }
+
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_tabs_row")
+                        ) {
+                            items(availableTabs, key = { it }) { tab ->
+                                val isSelected = selectedTab == tab
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (isSelected) selectedTabShade else unselectedTabShade)
+                                        .clickable { selectedTab = tab }
+                                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                                        .testTag("profile_tab_${tab.lowercase()}")
+                                ) {
                                     Text(
                                         text = tab,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                         fontSize = 15.sp,
                                         fontFamily = InterFontFamily,
-                                        color = if (selectedTab == tab) AppColors.primaryBlue else AppColors.textSecondary
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = if (isSelected) AppColors.primaryBlue else AppColors.textPrimary
                                     )
                                 }
-                            )
+                            }
                         }
+                        HorizontalDivider(color = AppColors.border)
                     }
                 }
             }

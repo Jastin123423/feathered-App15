@@ -117,7 +117,7 @@ fun FeatheredBottomNav(
                     label = "MarketPoint",
                     icon = Icons.Default.Storefront,
                     isActive = isMarketActive,
-                    badgeCount = marketplaceBadgeCount,
+                    badgeCount = 0,
                     testTag = "nav_tab_marketplace",
                     onClick = { onTabSelected(Screen.MARKETPLACE) },
                     modifier = Modifier.weight(1f)

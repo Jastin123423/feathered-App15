@@ -69,6 +69,11 @@ data class FeatheredUiState(
     val peopleYouMayKnow: List<User> = emptyList(),
     val isPymkLoading: Boolean = false,
     val hiddenPymkIds: Set<Long> = emptySet(),
+    val discoverProfiles: List<User> = emptyList(),
+    val isDiscoverProfilesLoading: Boolean = false,
+    val isLoadingMoreDiscoverProfiles: Boolean = false,
+    val hasMoreDiscoverProfiles: Boolean = true,
+    val discoverProfilesOffset: Int = 0,
     val posts: List<Post> = emptyList(),
     val savedPosts: List<Post> = emptyList(),
     val savedPostIds: Set<Long> = emptySet(),
@@ -721,6 +726,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 val updatedPymk = state.peopleYouMayKnow.map { u ->
                     if (myFollowingSet.contains(u.id)) u.copy(isFollowing = true) else u
                 }
+                val updatedDiscoverProfiles = state.discoverProfiles.map { u ->
+                    if (myFollowingSet.contains(u.id)) u.copy(isFollowing = true) else u
+                }
                 val updatedCurrentUser = if (myFollowData != null) {
                     state.currentUser.copy(
                         followersCount = myFollowData.followers.size,
@@ -732,6 +740,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     currentUser = updatedCurrentUser,
                     users = currentUsers,
                     peopleYouMayKnow = updatedPymk,
+                    discoverProfiles = updatedDiscoverProfiles,
                     posts = applySavedFlags(enrichedPosts, state.savedPostIds),
                     savedPosts = updatedSavedSnapshot.posts,
                     isFeedLoading = false
@@ -861,11 +870,160 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun mergeDiscoverUserMetadata(candidate: User, knownUsers: Map<Long, User>): User {
+        val known = knownUsers[candidate.id] ?: return candidate
+        return candidate.copy(
+            location = candidate.location.ifBlank { known.location },
+            coverImageUrl = candidate.coverImageUrl.ifBlank { known.coverImageUrl },
+            bio = candidate.bio.ifBlank { known.bio },
+            followersCount = if (candidate.followersCount > 0) candidate.followersCount else known.followersCount,
+            followingCount = if (candidate.followingCount > 0) candidate.followingCount else known.followingCount,
+            isFollowing = candidate.isFollowing || known.isFollowing
+        )
+    }
+
+    fun fetchInitialDiscoverProfiles(forceRefresh: Boolean = false) {
+        val snapshot = _uiState.value
+        if (snapshot.isDiscoverProfilesLoading) return
+        if (!forceRefresh && snapshot.discoverProfiles.isNotEmpty()) return
+
+        launchSafe {
+            val pageSize = 10
+            val currentState = _uiState.value
+            val isUserLoggedIn = currentState.isLoggedIn && !currentState.isGuest
+            val currentUid = if (isUserLoggedIn) currentState.currentUser.id else 0L
+            val hidden = currentState.hiddenPymkIds
+            val knownById = (currentState.users + currentState.peopleYouMayKnow).associateBy { it.id }
+
+            _uiState.update {
+                it.copy(
+                    isDiscoverProfilesLoading = true,
+                    isLoadingMoreDiscoverProfiles = false,
+                    hasMoreDiscoverProfiles = true
+                )
+            }
+
+            val collected = linkedMapOf<Long, User>()
+            val suggestions = UserApiService.fetchSuggestions(
+                userId = if (currentUid > 0L) currentUid else 1L,
+                limit = pageSize,
+                offset = 0
+            )
+            suggestions.forEach { u ->
+                if ((currentUid <= 0L || u.id != currentUid) && !hidden.contains(u.id)) {
+                    collected.putIfAbsent(u.id, mergeDiscoverUserMetadata(u, knownById))
+                }
+            }
+
+            if (collected.size < pageSize) {
+                val liveUsers = UserApiService.fetchLiveUsers(limit = pageSize + 5, offset = 0)
+                liveUsers.forEach { u ->
+                    if ((currentUid <= 0L || u.id != currentUid) && !hidden.contains(u.id)) {
+                        collected.putIfAbsent(u.id, mergeDiscoverUserMetadata(u, knownById))
+                    }
+                }
+            }
+
+            val initialBatch = collected.values.take(pageSize)
+            _uiState.update { state ->
+                state.copy(
+                    discoverProfiles = initialBatch,
+                    isDiscoverProfilesLoading = false,
+                    isLoadingMoreDiscoverProfiles = false,
+                    hasMoreDiscoverProfiles = initialBatch.size >= pageSize,
+                    discoverProfilesOffset = initialBatch.size
+                )
+            }
+        }
+    }
+
+    fun loadMoreDiscoverProfiles() {
+        val snapshot = _uiState.value
+        if (snapshot.isDiscoverProfilesLoading || snapshot.isLoadingMoreDiscoverProfiles || !snapshot.hasMoreDiscoverProfiles) {
+            return
+        }
+        _uiState.update { it.copy(isLoadingMoreDiscoverProfiles = true) }
+
+        launchSafe {
+            val pageSize = 10
+            val currentState = _uiState.value
+            val isUserLoggedIn = currentState.isLoggedIn && !currentState.isGuest
+            val currentUid = if (isUserLoggedIn) currentState.currentUser.id else 0L
+            val hidden = currentState.hiddenPymkIds
+            val existingIds = currentState.discoverProfiles.map { it.id }.toSet()
+            val currentOffset = currentState.discoverProfilesOffset
+            val knownById = (currentState.users + currentState.peopleYouMayKnow).associateBy { it.id }
+
+            val newCandidates = linkedMapOf<Long, User>()
+            fun addEligible(list: List<User>) {
+                list.forEach { u ->
+                    if ((currentUid <= 0L || u.id != currentUid) && !hidden.contains(u.id) && !existingIds.contains(u.id)) {
+                        newCandidates.putIfAbsent(u.id, mergeDiscoverUserMetadata(u, knownById))
+                    }
+                }
+            }
+
+            // 1. Request next 10 from suggestions using offset pagination
+            addEligible(
+                UserApiService.fetchSuggestions(
+                    userId = if (currentUid > 0L) currentUid else 1L,
+                    limit = pageSize,
+                    offset = currentOffset
+                )
+            )
+
+            // 2. Top up from /api/users using offset pagination if needed
+            if (newCandidates.size < pageSize) {
+                addEligible(
+                    UserApiService.fetchLiveUsers(
+                        limit = pageSize,
+                        offset = currentOffset
+                    )
+                )
+            }
+
+            // 3. Fallback if backend endpoints ignore offset and only honor limit
+            if (newCandidates.size < pageSize) {
+                val expandedLimit = currentState.discoverProfiles.size + pageSize + 10
+                addEligible(
+                    UserApiService.fetchSuggestions(
+                        userId = if (currentUid > 0L) currentUid else 1L,
+                        limit = expandedLimit,
+                        offset = 0
+                    )
+                )
+            }
+            if (newCandidates.size < pageSize) {
+                val expandedLimit = currentState.discoverProfiles.size + pageSize + 10
+                addEligible(
+                    UserApiService.fetchLiveUsers(
+                        limit = expandedLimit,
+                        offset = 0
+                    )
+                )
+            }
+
+            val nextBatch = newCandidates.values.take(pageSize)
+            _uiState.update { state ->
+                val latestIds = state.discoverProfiles.map { it.id }.toSet()
+                val strictlyNew = nextBatch.filter { it.id !in latestIds }
+                val combined = state.discoverProfiles + strictlyNew
+                state.copy(
+                    discoverProfiles = combined,
+                    isLoadingMoreDiscoverProfiles = false,
+                    hasMoreDiscoverProfiles = strictlyNew.isNotEmpty(),
+                    discoverProfilesOffset = combined.size
+                )
+            }
+        }
+    }
+
     fun dismissPymk(userId: Long) {
         _uiState.update { state ->
             state.copy(
                 hiddenPymkIds = state.hiddenPymkIds + userId,
-                peopleYouMayKnow = state.peopleYouMayKnow.filter { it.id != userId }
+                peopleYouMayKnow = state.peopleYouMayKnow.filter { it.id != userId },
+                discoverProfiles = state.discoverProfiles.filter { it.id != userId }
             )
         }
     }
@@ -956,8 +1114,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                     Screen.DISCOVER_PEOPLE -> {
-                        fetchPeopleYouMayKnow()
-                        fetchLiveUsers()
+                        fetchInitialDiscoverProfiles()
                     }
                     Screen.REELS -> {
                         if (!SmartNavigationCache.isScreenFresh("REELS")) {
@@ -1073,8 +1230,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             onCommit = {
                 commitScreen()
                 if (screen == Screen.DISCOVER_PEOPLE) {
-                    fetchPeopleYouMayKnow()
-                    fetchLiveUsers()
+                    fetchInitialDiscoverProfiles()
                 }
             },
             onUnavailableOrError = {
@@ -1524,6 +1680,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { state ->
             val targetUser = state.users.find { it.id == userId }
                 ?: state.peopleYouMayKnow.find { it.id == userId }
+                ?: state.discoverProfiles.find { it.id == userId }
                 ?: state.posts.find { it.author.id == userId || it.userId == userId }?.author
                 ?: (if (state.selectedUserProfile?.id == userId) state.selectedUserProfile else null)
             val currentFollowing = targetUser?.isFollowing ?: false
@@ -1541,6 +1698,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 } else user
             }
             val updatedPymk = state.peopleYouMayKnow.map { user ->
+                if (user.id == userId) {
+                    user.copy(isFollowing = newFollowing, followersCount = newCount)
+                } else user
+            }
+            val updatedDiscoverProfiles = state.discoverProfiles.map { user ->
                 if (user.id == userId) {
                     user.copy(isFollowing = newFollowing, followersCount = newCount)
                 } else user
@@ -1588,6 +1750,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 currentUser = updatedCurrentUser,
                 users = updatedUsers,
                 peopleYouMayKnow = updatedPymk,
+                discoverProfiles = updatedDiscoverProfiles,
                 selectedUserProfile = updatedSelectedProfile,
                 selectedStory = updatedSelectedStory,
                 posts = updatedPosts,
@@ -1620,6 +1783,13 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                             ) else it
                         },
                         peopleYouMayKnow = nextState.peopleYouMayKnow.map {
+                            if (it.id == userId) it.copy(
+                                followersCount = followersCount,
+                                followingCount = followingCount,
+                                isFollowing = isF
+                            ) else it
+                        },
+                        discoverProfiles = nextState.discoverProfiles.map {
                             if (it.id == userId) it.copy(
                                 followersCount = followersCount,
                                 followingCount = followingCount,
@@ -7780,7 +7950,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 canNavigateBack = false,
                 isReturningBack = false,
                 chatDrafts = emptyMap(),
-                chatProductDrafts = emptyMap()
+                chatProductDrafts = emptyMap(),
+                discoverProfiles = emptyList(),
+                isDiscoverProfilesLoading = false,
+                isLoadingMoreDiscoverProfiles = false,
+                hasMoreDiscoverProfiles = true,
+                discoverProfilesOffset = 0
             )
         }
         loadSavedPostsForUser(0L)
