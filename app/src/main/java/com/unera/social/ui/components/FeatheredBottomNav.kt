@@ -36,12 +36,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -134,13 +137,27 @@ fun FeatheredBottomNav(
                         .testTag("nav_tab_post"),
                     contentAlignment = Alignment.BottomCenter
                 ) {
+                    val postLabelShadow = if (colors.isLight) {
+                        Shadow(
+                            color = Color.Black.copy(alpha = 0.06f),
+                            offset = Offset(0f, 0.5f),
+                            blurRadius = 1.5f
+                        )
+                    } else {
+                        Shadow(
+                            color = Color.Black.copy(alpha = 0.24f),
+                            offset = Offset(0f, 0.75f),
+                            blurRadius = 2f
+                        )
+                    }
                     Text(
                         text = "POST",
                         fontSize = 13.5.sp,
                         fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         color = colors.primaryBlue,
                         letterSpacing = 0.5.sp,
+                        style = TextStyle(shadow = postLabelShadow),
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(bottom = 5.dp)
@@ -368,7 +385,26 @@ private fun NavTabItem(
     modifier: Modifier = Modifier
 ) {
     val colors = AppColors
-    val itemColor = if (isActive) colors.navActive else colors.navInactive
+    val labelColor = if (isActive) colors.navActive else colors.navInactive
+    // Slightly more defined inactive icon contrast to visually match 600 SemiBold labels without altering icon design
+    val iconTint = if (isActive) {
+        colors.navActive
+    } else {
+        lerp(colors.navInactive, colors.textPrimary, if (colors.isLight) 0.22f else 0.20f)
+    }
+    val labelShadow = if (colors.isLight) {
+        Shadow(
+            color = Color.Black.copy(alpha = if (isActive) 0.08f else 0.05f),
+            offset = Offset(0f, 0.5f),
+            blurRadius = 1.5f
+        )
+    } else {
+        Shadow(
+            color = Color.Black.copy(alpha = if (isActive) 0.26f else 0.20f),
+            offset = Offset(0f, 0.75f),
+            blurRadius = 2f
+        )
+    }
 
     Column(
         modifier = modifier
@@ -385,7 +421,7 @@ private fun NavTabItem(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = itemColor,
+                tint = iconTint,
                 modifier = Modifier.size(23.dp)
             )
 
@@ -416,12 +452,13 @@ private fun NavTabItem(
             text = label,
             fontSize = 14.sp,
             fontFamily = InterFontFamily,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
             letterSpacing = (-0.1).sp,
+            style = TextStyle(shadow = labelShadow),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            color = itemColor
+            color = labelColor
         )
 
         if (isActive) {

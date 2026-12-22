@@ -96,9 +96,9 @@ fun SavePostButton(
         modifier = modifier
             .clip(RoundedCornerShape(if (showShadedBackground) 20.dp else 8.dp))
             .background(pillBg)
-            .clickable(
+            .scrollSafeClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                showIndication = false,
                 onClick = handleToggle
             )
             .padding(

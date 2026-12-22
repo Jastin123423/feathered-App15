@@ -516,7 +516,11 @@ fun FeatheredAvatar(
     val initials = remember(name, username) { getUserInitials(name, username) }
     val gradientColors = remember(name, username) { getAvatarGradientColors(name, username) }
 
-    val clickableMod = if (onClick != null) modifier.clickable(onClick = onClick) else modifier
+    val clickableMod = if (onClick != null) {
+        modifier.scrollSafeClickable(showIndication = false, onClick = onClick)
+    } else {
+        modifier
+    }
 
     Box(
         modifier = clickableMod

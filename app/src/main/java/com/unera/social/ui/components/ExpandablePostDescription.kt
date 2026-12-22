@@ -144,9 +144,11 @@ fun ExpandablePostDescription(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .combinedClickable(
-                            onClick = { isExpanded = !isExpanded },
-                            onLongClick = {
+                        .scrollSafeTapGestures(
+                            isExpanded,
+                            isFullyOpen,
+                            onTap = { isExpanded = !isExpanded },
+                            onLongPress = {
                                 if (isFullyOpen) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     showCopyMenu = true

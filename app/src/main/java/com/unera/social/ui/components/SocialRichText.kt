@@ -166,40 +166,42 @@ fun SocialRichText(
     }
 
     val gestureModifier = if (hasInteractiveSpans || onPlainTextClick != null || onLongPress != null) {
-        Modifier.pointerInput(annotated, socialActions, onPlainTextClick, onLongPress) {
-            detectTapGestures(
-                onTap = { tapOffset ->
-                    val layout = layoutResult
-                    if (layout != null && hasInteractiveSpans) {
-                        val charOffset = layout.getOffsetForPosition(tapOffset)
-                        val hashtag = annotated
-                            .getStringAnnotations(TAG_HASHTAG_ANNOTATION, charOffset, charOffset)
-                            .firstOrNull()
-                        if (hashtag != null) {
-                            socialActions.onHashtagClick(hashtag.item)
-                            return@detectTapGestures
-                        }
-                        val mention = annotated
-                            .getStringAnnotations(TAG_MENTION_ANNOTATION, charOffset, charOffset)
-                            .firstOrNull()
-                        if (mention != null) {
-                            val matched = SocialEntityParser.findUserByMentionHandle(
-                                mention.item,
-                                socialActions.knownUsers
-                            )
-                            socialActions.onMentionClick(mention.item, matched?.id)
-                            return@detectTapGestures
-                        }
+        Modifier.scrollSafeTapGestures(
+            annotated,
+            socialActions,
+            onPlainTextClick,
+            onLongPress,
+            onTap = { tapOffset ->
+                val layout = layoutResult
+                if (layout != null && hasInteractiveSpans) {
+                    val charOffset = layout.getOffsetForPosition(tapOffset)
+                    val hashtag = annotated
+                        .getStringAnnotations(TAG_HASHTAG_ANNOTATION, charOffset, charOffset)
+                        .firstOrNull()
+                    if (hashtag != null) {
+                        socialActions.onHashtagClick(hashtag.item)
+                        return@scrollSafeTapGestures
                     }
-                    onPlainTextClick?.invoke()
-                },
-                onLongPress = if (onLongPress != null) {
-                    { onLongPress.invoke() }
-                } else {
-                    null
+                    val mention = annotated
+                        .getStringAnnotations(TAG_MENTION_ANNOTATION, charOffset, charOffset)
+                        .firstOrNull()
+                    if (mention != null) {
+                        val matched = SocialEntityParser.findUserByMentionHandle(
+                            mention.item,
+                            socialActions.knownUsers
+                        )
+                        socialActions.onMentionClick(mention.item, matched?.id)
+                        return@scrollSafeTapGestures
+                    }
                 }
-            )
-        }
+                onPlainTextClick?.invoke()
+            },
+            onLongPress = if (onLongPress != null) {
+                { onLongPress.invoke() }
+            } else {
+                null
+            }
+        )
     } else {
         Modifier
     }

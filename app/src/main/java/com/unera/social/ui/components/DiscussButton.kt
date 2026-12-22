@@ -91,9 +91,9 @@ fun DiscussButton(
         modifier = modifier
             .clip(RoundedCornerShape(if (usePillShade) 20.dp else 8.dp))
             .background(bgColor)
-            .clickable(
+            .scrollSafeClickable(
                 interactionSource = interactionSource,
-                indication = null,
+                showIndication = false,
                 role = Role.Button,
                 onClick = onClick
             )

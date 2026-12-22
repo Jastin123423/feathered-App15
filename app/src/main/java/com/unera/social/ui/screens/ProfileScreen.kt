@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.components.FeatheredAvatar
+import com.unera.social.ui.components.ProvideScrollGestureGuard
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +103,7 @@ fun ProfileScreen(
     onSavePost: (Long) -> Unit = {},
     onSharePost: (Long) -> Unit = {},
     onSharePostItem: ((Post) -> Unit)? = null,
+    onRsvpEvent: ((Long, String, String) -> Unit)? = null,
     onOpenProduct: (Product) -> Unit = {},
     onDeleteProduct: ((Long) -> Unit)? = null,
     onUpdateUserDetails: (bio: String, work: String, education: String, location: String, website: String) -> Unit = { _, _, _, _, _ -> },
@@ -273,7 +276,10 @@ fun ProfileScreen(
             .background(AppColors.bgScreen)
             .testTag("profile_screen")
     ) {
+        val profileListState = rememberLazyListState()
+        ProvideScrollGestureGuard(profileListState) {
         LazyColumn(
+            state = profileListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 32.dp)
         ) {
@@ -1168,6 +1174,9 @@ fun ProfileScreen(
                                 onDeletePost = onDeletePost,
                                 onEditPost = onEditPost,
                                 onReportPost = onReportPost,
+                                allUsers = allUsers,
+                                onRequestAuth = onRequestAuth,
+                                onRsvpEvent = onRsvpEvent,
                                 onUserClick = {
                                     onProfileClick(post.author)
                                 }
@@ -1239,6 +1248,9 @@ fun ProfileScreen(
                                 onDeletePost = onDeletePost,
                                 onEditPost = onEditPost,
                                 onReportPost = onReportPost,
+                                allUsers = allUsers,
+                                onRequestAuth = onRequestAuth,
+                                onRsvpEvent = onRsvpEvent,
                                 onUserClick = {
                                     onProfileClick(post.author)
                                 }
@@ -1308,6 +1320,9 @@ fun ProfileScreen(
                                 },
                                 onEditPost = onEditPost,
                                 onReportPost = onReportPost,
+                                allUsers = allUsers,
+                                onRequestAuth = onRequestAuth,
+                                onRsvpEvent = onRsvpEvent,
                                 onUserClick = {
                                     onProfileClick(post.author)
                                 },
@@ -1383,6 +1398,9 @@ fun ProfileScreen(
                                 },
                                 onEditPost = onEditPost,
                                 onReportPost = onReportPost,
+                                allUsers = allUsers,
+                                onRequestAuth = onRequestAuth,
+                                onRsvpEvent = onRsvpEvent,
                                 onUserClick = {
                                     onProfileClick(post.author)
                                 },
@@ -1469,6 +1487,7 @@ fun ProfileScreen(
                 }
             }
         }
+        }
 
         // Floating Toast Notification
         AnimatedVisibility(
@@ -1498,7 +1517,11 @@ fun ProfileScreen(
 
         // Fullscreen Gallery Viewer for normal full post image view
         galleryState?.let { (imgs, idx) ->
-            val galleryPost = activePostForGallery ?: Post(id = 0, author = user, content = "", timestamp = "")
+            val snapshotPost = activePostForGallery ?: Post(id = 0, author = user, content = "", timestamp = "")
+            val galleryPost = userPosts.find { it.id == snapshotPost.id }
+                ?: userVideoPosts.find { it.id == snapshotPost.id }
+                ?: userMarketPosts.find { it.id == snapshotPost.id }
+                ?: snapshotPost
             GalleryViewerDialog(
                 images = imgs,
                 initialIndex = idx,
@@ -1507,24 +1530,41 @@ fun ProfileScreen(
                     galleryState = null
                     activePostForGallery = null
                 },
-                onLike = { onReactPostItem?.invoke(galleryPost, "like") ?: onLikePost(galleryPost.id) },
+                onLike = {
+                    if (isGuest) onRequestAuth()
+                    else onReactPostItem?.invoke(galleryPost, "like") ?: onLikePost(galleryPost.id)
+                },
                 onReact = { reaction ->
-                    onReactPostItem?.invoke(galleryPost, reaction)
+                    if (isGuest) onRequestAuth()
+                    else onReactPostItem?.invoke(galleryPost, reaction)
                         ?: onReactPost?.invoke(galleryPost.id, reaction)
                         ?: onLikePost(galleryPost.id)
                 },
-                onComment = { onCommentPost(galleryPost) },
-                onShare = { onSharePostItem?.invoke(galleryPost) ?: onSharePost(galleryPost.id) },
-                onSave = { onSavePost(galleryPost.id) },
+                onComment = {
+                    if (isGuest) onRequestAuth() else onCommentPost(galleryPost)
+                },
+                onShare = {
+                    if (isGuest) onRequestAuth()
+                    else onSharePostItem?.invoke(galleryPost) ?: onSharePost(galleryPost.id)
+                },
+                onSave = {
+                    if (isGuest) onRequestAuth() else onSavePost(galleryPost.id)
+                },
                 onReportPost = { postId, reason -> onReportPost?.invoke(postId, reason) }
             )
         }
 
         // Reactions Sheet Modal
-        reactionsSheetPost?.let { currentPost ->
+        reactionsSheetPost?.let { snapshotPost ->
+            val livePost = userPosts.find { it.id == snapshotPost.id }
+                ?: userVideoPosts.find { it.id == snapshotPost.id }
+                ?: userMusicPosts.find { it.id == snapshotPost.id }
+                ?: userMarketPosts.find { it.id == snapshotPost.id }
+                ?: snapshotPost
             ReactionsSheetDialog(
-                post = currentPost,
+                post = livePost,
                 allUsers = allUsers,
+                viewerId = currentUser.id,
                 onDismiss = { reactionsSheetPost = null },
                 onUserClick = {
                     reactionsSheetPost = null

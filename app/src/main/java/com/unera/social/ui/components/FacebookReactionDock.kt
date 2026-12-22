@@ -390,20 +390,19 @@ fun FacebookReactionButton(
             modifier = Modifier
                 .clip(RoundedCornerShape(if (usePillShade) 20.dp else 8.dp))
                 .background(pillBg)
-                .pointerInput(showReactionDock) {
-                    detectTapGestures(
-                        onLongPress = {
-                            onToggleReactionDock(true)
-                        },
-                        onTap = {
-                            if (showReactionDock) {
-                                onToggleReactionDock(false)
-                            } else {
-                                onLike()
-                            }
+                .scrollSafeTapGestures(
+                    showReactionDock,
+                    onLongPress = {
+                        onToggleReactionDock(true)
+                    },
+                    onTap = {
+                        if (showReactionDock) {
+                            onToggleReactionDock(false)
+                        } else {
+                            onLike()
                         }
-                    )
-                }
+                    }
+                )
                 .padding(
                     horizontal = if (usePillShade) 12.dp else 6.dp,
                     vertical = if (usePillShade) 7.dp else 6.dp

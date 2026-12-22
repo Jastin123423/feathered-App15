@@ -135,7 +135,6 @@ fun FeedVideoPostThumbnail(
                 )
             )
             .clipToBounds()
-            .clickable(onClick = onClick)
             .testTag("video_post_thumbnail_${post.id}"),
         contentAlignment = Alignment.Center
     ) {
@@ -175,10 +174,24 @@ fun FeedVideoPostThumbnail(
             )
         }
 
-        SongCardPlayButton(
-            contentDescription = "Play Video",
-            modifier = Modifier.align(Alignment.Center)
-        )
+        // Only an intentional tap on the Play control opens the full-screen video player
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(76.dp)
+                .clip(CircleShape)
+                .scrollSafeClickable(
+                    onClickLabel = "Play video",
+                    showIndication = false,
+                    onClick = onClick
+                )
+                .testTag("video_post_play_btn_${post.id}"),
+            contentAlignment = Alignment.Center
+        ) {
+            SongCardPlayButton(
+                contentDescription = "Play Video"
+            )
+        }
     }
 }
 
@@ -240,13 +253,12 @@ fun InlinePostVideoPlayer(
             .fillMaxWidth()
             .heightIn(min = 240.dp, max = 460.dp)
             .background(Color.Black)
-            .clickable {
-                if (!hasUserClickedPlay) {
-                    hasUserClickedPlay = true
-                    isPlaying = true
-                } else {
-                    isPlaying = !isPlaying
-                }
+            .scrollSafeClickable(
+                enabled = isPlaying,
+                onClickLabel = "Pause video",
+                showIndication = false
+            ) {
+                isPlaying = false
             },
         contentAlignment = Alignment.Center
     ) {
@@ -279,17 +291,33 @@ fun InlinePostVideoPlayer(
         if (!isPlaying) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.65f)),
+                    .scrollSafeClickable(
+                        onClickLabel = "Play video",
+                        showIndication = false
+                    ) {
+                        if (!hasUserClickedPlay) {
+                            hasUserClickedPlay = true
+                        }
+                        isPlaying = true
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Play Video",
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Play Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
             }
         }
     }
@@ -583,6 +611,7 @@ fun FeedScreen(
                     .background(AppColors.bgScreen)
                     .testTag("feed_screen_list")
             ) {
+            ProvideScrollGestureGuard(listState) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -933,6 +962,7 @@ fun FeedScreen(
                 }
             }
         }
+            }
 
         // Zero-Jolt Floating "New posts" Pill (appears only when new mixed posts arrive while scrolled down)
         AnimatedVisibility(
@@ -1178,7 +1208,7 @@ fun CreatePostSection(
                     .weight(1f)
                     .clip(RoundedCornerShape(20.dp))
                     .background(AppColors.bgInput)
-                    .clickable(onClick = onClick)
+                    .scrollSafeClickable(onClick = onClick)
                     .padding(horizontal = 16.dp, vertical = 11.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -1228,7 +1258,7 @@ fun CreatePostSection(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
-                    .clickable(onClick = onClick)
+                    .scrollSafeClickable(onClick = onClick)
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -1245,7 +1275,7 @@ fun CreatePostSection(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
-                    .clickable(onClick = onPhotoClick)
+                    .scrollSafeClickable(onClick = onPhotoClick)
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -1262,7 +1292,7 @@ fun CreatePostSection(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
-                    .clickable(onClick = onVideoClick)
+                    .scrollSafeClickable(onClick = onVideoClick)
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -1279,7 +1309,7 @@ fun CreatePostSection(
                     .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
-                    .clickable(onClick = onEventClick)
+                    .scrollSafeClickable(onClick = onEventClick)
                     .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
@@ -1390,6 +1420,7 @@ fun StoriesSection(
             }
     }
 
+    ProvideScrollGestureGuard(storyRowState) {
     LazyRow(
         state = storyRowState,
         modifier = Modifier
@@ -1409,7 +1440,7 @@ fun StoriesSection(
                 modifier = Modifier
                     .width(112.dp)
                     .height(190.dp)
-                    .clickable(onClick = onAddStoryClick)
+                    .scrollSafeClickable(onClick = onAddStoryClick)
                     .testTag("add_story_btn")
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1524,7 +1555,7 @@ fun StoriesSection(
                 modifier = Modifier
                     .width(112.dp)
                     .height(190.dp)
-                    .clickable { onStoryClick(group.entryStory) }
+                    .scrollSafeClickable { onStoryClick(group.entryStory) }
                     .testTag("story_item_${group.authorKey}")
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1658,6 +1689,7 @@ fun StoriesSection(
                 }
             }
         }
+    }
     }
 }
 
@@ -1796,7 +1828,7 @@ fun WebPostCard(
                             fontSize = 14.sp,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .clickable { onAuthorClick?.invoke(post.author) ?: onUserClick() }
+                                .scrollSafeClickable(showIndication = false) { onAuthorClick?.invoke(post.author) ?: onUserClick() }
                         )
                         FeatheredAvatar(
                             name = post.sharedPost.author.name,
@@ -1807,14 +1839,14 @@ fun WebPostCard(
                             fontSize = 8.sp,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .clickable { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
+                                .scrollSafeClickable(showIndication = false) { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
                         )
                     }
                 } else if (post.groupId != null) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clickable { post.groupId?.let { onOpenGroup(it) } }
+                            .scrollSafeClickable(showIndication = false) { post.groupId?.let { onOpenGroup(it) } }
                     ) {
                         if (allowAvatarDownload && !post.groupImageUrl.isNullOrBlank()) {
                             val groupAvatarCtx = LocalContext.current
@@ -1859,7 +1891,7 @@ fun WebPostCard(
                             fontSize = 9.sp,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .clickable { onUserClick() }
+                                .scrollSafeClickable(showIndication = false) { onUserClick() }
                         )
                     }
                 } else {
@@ -1896,7 +1928,7 @@ fun WebPostCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .clickable { onAuthorClick?.invoke(post.author) ?: onUserClick() }
+                                    .scrollSafeClickable(showIndication = false) { onAuthorClick?.invoke(post.author) ?: onUserClick() }
                             )
                             if (post.author.isVerified) {
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -1943,7 +1975,7 @@ fun WebPostCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .clickable { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
+                                    .scrollSafeClickable(showIndication = false) { onAuthorClick?.invoke(post.sharedPost.author) ?: onUserClick() }
                             )
                             if (post.sharedPost.author.isVerified) {
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -2020,7 +2052,7 @@ fun WebPostCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .weight(1f, fill = false)
-                                        .clickable { post.groupId?.let { onOpenGroup(it) } }
+                                        .scrollSafeClickable(showIndication = false) { post.groupId?.let { onOpenGroup(it) } }
                                 )
                             } else {
                                 val matchedAuthor = remember(post.author.id, post.userId, allUsers) {
@@ -2042,7 +2074,7 @@ fun WebPostCard(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .weight(1f, fill = false)
-                                        .clickable(onClick = onUserClick)
+                                        .scrollSafeClickable(showIndication = false, onClick = onUserClick)
                                 )
                             }
 
@@ -2082,7 +2114,7 @@ fun WebPostCard(
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     color = AppColors.textBody,
-                                    modifier = Modifier.clickable(onClick = onUserClick)
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onUserClick)
                                 )
                                 Text(
                                     text = " • $displayTime • ",
@@ -2097,7 +2129,7 @@ fun WebPostCard(
                                     tint = AppColors.textSecondary,
                                     modifier = Modifier
                                         .size(13.dp)
-                                        .clickable { post.groupId?.let { onOpenGroup(it) } }
+                                        .scrollSafeClickable(showIndication = false) { post.groupId?.let { onOpenGroup(it) } }
                                 )
                             } else {
                                 Text(
@@ -2613,7 +2645,7 @@ fun WebPostCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onComment)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onComment)
                     )
                     Text(
                         text = "•",
@@ -2630,7 +2662,7 @@ fun WebPostCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onShare)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onShare)
                     )
                 }
             }
@@ -2678,7 +2710,7 @@ fun WebPostCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
                             .background(postActionPillBackground())
-                            .clickable(onClick = onShare)
+                            .scrollSafeClickable(onClick = onShare)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("share_post_btn_${post.id}"),
                         verticalAlignment = Alignment.CenterVertically
@@ -2764,7 +2796,7 @@ fun WebPostCard(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(commentBubbleBackgroundColor())
-                                .clickable(onClick = onComment)
+                                .scrollSafeClickable(onClick = onComment)
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Column {
@@ -2817,7 +2849,7 @@ fun WebPostCard(
                             val likesCount = currentComment.likesCount
                             val commentLikeColor = if (isLiked) AppColors.primaryBlue else AppColors.textSecondary
                             Row(
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.scrollSafeClickable(showIndication = false) {
                                     onLikeComment?.invoke(post.id, currentComment.id)
                                 },
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2847,7 +2879,7 @@ fun WebPostCard(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
                                 color = AppColors.textSecondary,
-                                modifier = Modifier.clickable(onClick = onComment)
+                                modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onComment)
                             )
                         }
                     }
@@ -2893,17 +2925,31 @@ fun EventPostCard(
             else -> ""
         }
     }
-    var rsvpStatus by remember(event.id, initialStatus) { mutableStateOf(initialStatus) }
-    var attendeesCount by remember(event.id, event.goingCount) { mutableStateOf(event.goingCount) }
-    var interestedCount by remember(event.id, event.interestedCount) { mutableStateOf(event.interestedCount) }
+    var rsvpStatus by remember(event.id) { mutableStateOf(initialStatus) }
+    var attendeesCount by remember(event.id) { mutableStateOf(event.goingCount) }
+    var interestedCount by remember(event.id) { mutableStateOf(event.interestedCount) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(event.id, initialStatus, event.goingCount, event.interestedCount) {
+        rsvpStatus = initialStatus
+        attendeesCount = event.goingCount
+        interestedCount = event.interestedCount
+    }
 
     val isPast = remember(event.date) {
         try {
             val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
             val evDate = sdf.parse(event.date.trim())
-            evDate != null && evDate.before(java.util.Date())
+            if (evDate != null) {
+                val todayStart = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }.time
+                evDate.before(todayStart)
+            } else false
         } catch (_: Exception) {
             false
         }
@@ -2986,7 +3032,7 @@ fun EventPostCard(
         colors = CardDefaults.cardColors(containerColor = AppColors.bgCardElevated),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onEventClick)
+            .scrollSafeClickable(onClick = onEventClick)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -3137,7 +3183,7 @@ fun ProductPostCard(
         colors = CardDefaults.cardColors(containerColor = AppColors.bgCardElevated),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = handleViewProduct)
+            .scrollSafeClickable(onClick = handleViewProduct)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Product Media Grid (strictly honors mediaTier: 0 KB beyond 4th post!)
@@ -3156,7 +3202,7 @@ fun ProductPostCard(
                     .background(AppColors.bgCardElevated)
                     .border(width = 1.dp, color = AppColors.border)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .clickable(onClick = handleViewProduct),
+                    .scrollSafeClickable(onClick = handleViewProduct),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -3292,7 +3338,7 @@ fun SuggestedProductsWidget(
                 fontSize = 17.sp,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onSeeAll)
+                    .scrollSafeClickable(onClick = onSeeAll)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
@@ -3312,7 +3358,7 @@ fun SuggestedProductsWidget(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { onViewProduct(prod) }
+                                .scrollSafeClickable { onViewProduct(prod) }
                         ) {
                             Box(
                                 modifier = Modifier
@@ -3420,6 +3466,9 @@ fun PostCard(
     onReact: ((String) -> Unit)? = null,
     onOpenReactions: () -> Unit = {},
     onAuthorClick: ((User) -> Unit)? = null,
+    allUsers: List<User> = emptyList(),
+    onRequestAuth: () -> Unit = {},
+    onRsvpEvent: ((Long, String, String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     WebPostCard(
@@ -3447,6 +3496,9 @@ fun PostCard(
         onReportPost = onReportPost,
         onPushMore = onPushMore,
         pushedPosts = pushedPosts,
+        allUsers = allUsers,
+        onRequestAuth = onRequestAuth,
+        onRsvpEvent = onRsvpEvent,
         modifier = modifier
     )
 }
@@ -3529,8 +3581,7 @@ fun MusicPostCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(260.dp)
-                    .clickable(onClick = onPlay),
+                    .height(260.dp),
                 contentAlignment = Alignment.Center
             ) {
                 com.unera.social.ui.components.SeamlessImage(
@@ -3541,11 +3592,23 @@ fun MusicPostCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Large play button overlay (exact shared SongCardPlayButton)
-                SongCardPlayButton(
-                    contentDescription = "Play",
-                    modifier = Modifier.align(Alignment.Center)
-                )
+                // Large play button overlay (only intentional tap on Play control starts playback)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(76.dp)
+                        .clip(CircleShape)
+                        .scrollSafeClickable(
+                            onClickLabel = "Play song",
+                            showIndication = false,
+                            onClick = onPlay
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SongCardPlayButton(
+                        contentDescription = "Play"
+                    )
+                }
             }
 
             Row(
@@ -3613,7 +3676,7 @@ fun FeedStoryCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 0.dp, vertical = 6.dp)
-            .clickable(onClick = onStoryClick)
+            .scrollSafeClickable(onClick = onStoryClick)
     ) {
         Column {
             Box(
@@ -3777,7 +3840,7 @@ fun SharedProductCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 0.dp, vertical = 4.dp)
-            .clickable(onClick = onViewProduct)
+            .scrollSafeClickable(onClick = onViewProduct)
     ) {
         Column {
             // Nested Header
@@ -3854,7 +3917,7 @@ fun SharedProductCard(
                     .background(AppColors.bgCardElevated)
                     .border(width = 1.dp, color = AppColors.border)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .clickable(onClick = onViewProduct),
+                    .scrollSafeClickable(onClick = onViewProduct),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -3961,7 +4024,7 @@ fun SharedEventCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 0.dp, vertical = 4.dp)
-            .clickable(onClick = onEventClick)
+            .scrollSafeClickable(onClick = onEventClick)
     ) {
         Column {
             // Header
@@ -4096,7 +4159,7 @@ fun SharedStoryCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 0.dp, vertical = 4.dp)
-            .clickable(onClick = onStoryClick)
+            .scrollSafeClickable(onClick = onStoryClick)
     ) {
         Column {
             // Header with Story Ring
@@ -4318,7 +4381,7 @@ fun SharedPostNestedCard(
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
-                                .clickable { sharedPost.groupId?.let { onOpenGroup(it) } }
+                                .scrollSafeClickable(showIndication = false) { sharedPost.groupId?.let { onOpenGroup(it) } }
                         ) {
                             if (!sharedPost.groupImageUrl.isNullOrBlank()) {
                                 AsyncImage(
@@ -4383,7 +4446,7 @@ fun SharedPostNestedCard(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
                                     color = AppColors.textPrimary,
-                                    modifier = Modifier.clickable { sharedPost.groupId?.let { onOpenGroup(it) } }
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false) { sharedPost.groupId?.let { onOpenGroup(it) } }
                                 )
                             } else {
                                 Text(
@@ -4488,7 +4551,10 @@ fun PeopleYouMayKnowSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val pymkRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        ProvideScrollGestureGuard(pymkRowState) {
         LazyRow(
+            state = pymkRowState,
             contentPadding = PaddingValues(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -4516,7 +4582,7 @@ fun PeopleYouMayKnowSection(
                                 loadTier = mediaTier,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clickable { onUserClick(user) }
+                                    .scrollSafeClickable(showIndication = false) { onUserClick(user) }
                             )
 
                             if (onDismiss != null) {
@@ -4552,7 +4618,7 @@ fun PeopleYouMayKnowSection(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .weight(1f, fill = false)
-                                        .clickable { onUserClick(user) }
+                                        .scrollSafeClickable(showIndication = false) { onUserClick(user) }
                                 )
                                 if (user.isVerified) {
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -4602,6 +4668,7 @@ fun PeopleYouMayKnowSection(
                 }
             }
         }
+        }
     }
 }
 
@@ -4640,7 +4707,10 @@ fun GroupsYouMayJoinSection(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        val groupsRowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        ProvideScrollGestureGuard(groupsRowState) {
         LazyRow(
+            state = groupsRowState,
             contentPadding = PaddingValues(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -4652,7 +4722,7 @@ fun GroupsYouMayJoinSection(
                     border = BorderStroke(1.dp, AppColors.border),
                     modifier = Modifier
                         .width(236.dp)
-                        .clickable { onGroupClick(group.id) }
+                        .scrollSafeClickable { onGroupClick(group.id) }
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         // Cover Image with Public/Private tag
@@ -4660,7 +4730,7 @@ fun GroupsYouMayJoinSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(100.dp)
-                                .clickable { onGroupClick(group.id) }
+                                .scrollSafeClickable(showIndication = false) { onGroupClick(group.id) }
                         ) {
                             if (group.coverImageUrl.isNotBlank()) {
                                 com.unera.social.ui.components.SeamlessImage(
@@ -4707,7 +4777,7 @@ fun GroupsYouMayJoinSection(
                                 color = AppColors.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { onGroupClick(group.id) }
+                                modifier = Modifier.scrollSafeClickable(showIndication = false) { onGroupClick(group.id) }
                             )
 
                             Spacer(modifier = Modifier.height(2.dp))
@@ -4744,6 +4814,7 @@ fun GroupsYouMayJoinSection(
                     }
                 }
             }
+        }
         }
     }
 }

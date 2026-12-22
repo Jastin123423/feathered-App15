@@ -252,9 +252,18 @@ object SocialEntityParser {
         users.firstOrNull { resolveMentionHandle(it).lowercase(Locale.ROOT) == target }?.let { return it }
         // 3. Exact display name match (ignoring spaces/underscores)
         val compactTarget = target.replace("_", "").replace(".", "").replace("-", "")
-        return users.firstOrNull {
+        users.firstOrNull {
             val compactName = it.name.trim().lowercase(Locale.ROOT).replace(Regex("""[\s_.\-]+"""), "")
             compactName.isNotBlank() && compactName == compactTarget
+        }?.let { return it }
+
+        // 4. First-name exact match fallback (e.g. @Jastin matching "Jastin Mrema")
+        return users.firstOrNull {
+            val firstName = it.name.trim().split(Regex("""\s+""")).firstOrNull()
+                ?.lowercase(Locale.ROOT)
+                ?.replace(Regex("""[^a-z0-9]"""), "")
+                .orEmpty()
+            firstName.isNotBlank() && firstName == compactTarget
         }
     }
 

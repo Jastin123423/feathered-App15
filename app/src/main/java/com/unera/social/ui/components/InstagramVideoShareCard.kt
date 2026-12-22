@@ -161,7 +161,7 @@ fun InstagramVideoShareCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onProfileClick(authorId) }
+                        .scrollSafeClickable(showIndication = false) { onProfileClick(authorId) }
                 ) {
                     AsyncImage(
                         model = author.profileImageUrl,
@@ -300,7 +300,10 @@ fun InstagramVideoShareCard(
                         .background(AppColors.bgCard)
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    ClickableText(
+                    var shareCaptionLayout by remember(annotatedString) {
+                        mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null)
+                    }
+                    Text(
                         text = annotatedString,
                         style = LocalTextStyle.current.copy(
                             fontFamily = InterFontFamily,
@@ -308,10 +311,15 @@ fun InstagramVideoShareCard(
                             fontSize = 14.sp,
                             lineHeight = 20.sp
                         ),
-                        onClick = { offset ->
-                            annotatedString.getStringAnnotations(tag = "TAG", start = offset, end = offset)
-                                .firstOrNull()?.let { onHashtagClick?.invoke(it.item) }
-                        }
+                        onTextLayout = { shareCaptionLayout = it },
+                        modifier = Modifier.scrollSafeTapGestures(
+                            annotatedString,
+                            onTap = { pos ->
+                                val offset = shareCaptionLayout?.getOffsetForPosition(pos) ?: return@scrollSafeTapGestures
+                                annotatedString.getStringAnnotations(tag = "TAG", start = offset, end = offset)
+                                    .firstOrNull()?.let { onHashtagClick?.invoke(it.item) }
+                            }
+                        )
                     )
 
                     if (fullText.length > 110) {
@@ -322,7 +330,7 @@ fun InstagramVideoShareCard(
                             fontWeight = FontWeight.SemiBold,
                             color = AppColors.textSecondary,
                             modifier = Modifier
-                                .clickable { isCaptionExpanded = !isCaptionExpanded }
+                                .scrollSafeClickable(showIndication = false) { isCaptionExpanded = !isCaptionExpanded }
                                 .padding(top = 2.dp)
                         )
                     }
@@ -337,19 +345,18 @@ fun InstagramVideoShareCard(
                     .fillMaxWidth()
                     .height(380.dp)
                     .background(Color.Black)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onDoubleTap = { triggerDoubleTapLike() },
-                            onTap = {
-                                isPlaying = !isPlaying
-                                showPlayRipple = true
-                                coroutineScope.launch {
-                                    delay(650)
-                                    showPlayRipple = false
-                                }
+                    .scrollSafeTapGestures(
+                        isPlaying,
+                        enabled = isPlaying,
+                        onTap = {
+                            isPlaying = false
+                            showPlayRipple = true
+                            coroutineScope.launch {
+                                delay(650)
+                                showPlayRipple = false
                             }
-                        )
-                    },
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 // Video Poster / Media
@@ -376,24 +383,42 @@ fun InstagramVideoShareCard(
                     }
                 }
 
-                // Idle Play Button when paused
+                // Idle Play Button when paused (only an intentional tap on Play starts playback)
                 if (!isPlaying && !showPlayRipple) {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(72.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.65f))
-                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                            .scrollSafeClickable(
+                                onClickLabel = "Play shared video",
+                                showIndication = false
+                            ) {
+                                isPlaying = true
+                                showPlayRipple = true
+                                coroutineScope.launch {
+                                    delay(650)
+                                    showPlayRipple = false
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Play",
-                            tint = Color(0xFF38BDF8),
+                        Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .padding(start = 2.dp)
-                        )
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .padding(start = 2.dp)
+                            )
+                        }
                     }
                 }
 
@@ -603,7 +628,7 @@ fun InstagramVideoShareCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable { onVideoClick(targetPost) }
+                            .scrollSafeClickable { onVideoClick(targetPost) }
                             .padding(4.dp)
                     ) {
                         Text(

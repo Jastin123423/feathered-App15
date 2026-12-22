@@ -40,8 +40,10 @@ import com.unera.social.data.FeedMediaTier
 import com.unera.social.model.Product
 import com.unera.social.model.User
 import com.unera.social.ui.components.ImageVersions
+import com.unera.social.ui.components.ProvideScrollGestureGuard
 import com.unera.social.ui.components.SeamlessImage
 import com.unera.social.ui.components.rememberRestoredLazyGridState
+import com.unera.social.ui.components.scrollSafeClickable
 import com.unera.social.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -554,6 +556,7 @@ fun MarketplaceScreen(
         // Main 2-Column Product Grid matching web `grid grid-cols-2 gap-[2px] px-[2px] pt-[2px]`
         if (stableProducts.isNotEmpty()) {
             Box(modifier = Modifier.fillMaxSize()) {
+                ProvideScrollGestureGuard(gridState) {
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Fixed(2),
@@ -587,6 +590,7 @@ fun MarketplaceScreen(
                             onClick = { onProductClick(product) }
                         )
                     }
+                }
                 }
 
                 // Floating "New listings" pill when new products arrived while user is scrolled down
@@ -870,7 +874,7 @@ fun WebMarketProductCard(
             .fillMaxWidth()
             .aspectRatio(0.86f)
             .background(AppColors.bgCard)
-            .clickable(onClick = onClick)
+            .scrollSafeClickable(onClick = onClick)
             .testTag("product_card_${product.id}")
     ) {
         // Zero-KB gated, permanent-cached progressive image (thumb -> feed seamlessly)

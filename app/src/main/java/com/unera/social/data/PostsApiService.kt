@@ -51,7 +51,11 @@ object PostsApiService {
     /**
      * Parses a raw JSON payload returned by `/api/feeds`, `/api/posts`, or `/api/posts/by-user`.
      */
-    fun parseFeedResponseJson(responseText: String, allowLegacyPostParser: Boolean = false): List<Post> {
+    fun parseFeedResponseJson(
+        responseText: String,
+        allowLegacyPostParser: Boolean = false,
+        viewerId: Long? = null
+    ): List<Post> {
         val result = mutableListOf<Post>()
         val trimmed = responseText.trim()
         if (trimmed.isBlank()) return result
@@ -65,9 +69,9 @@ object PostsApiService {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val parsed = if (allowLegacyPostParser) {
-                            parseFeedItemToPost(obj) ?: parsePostJson(obj)
+                            parseFeedItemToPost(obj, viewerId) ?: parsePostJson(obj, viewerId)
                         } else {
-                            parseFeedItemToPost(obj)
+                            parseFeedItemToPost(obj, viewerId)
                         }
                         parsed?.let { result.add(it) }
                     }
@@ -77,9 +81,9 @@ object PostsApiService {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val parsed = if (allowLegacyPostParser) {
-                        parseFeedItemToPost(obj) ?: parsePostJson(obj)
+                        parseFeedItemToPost(obj, viewerId) ?: parsePostJson(obj, viewerId)
                     } else {
-                        parseFeedItemToPost(obj)
+                        parseFeedItemToPost(obj, viewerId)
                     }
                     parsed?.let { result.add(it) }
                 }
@@ -100,7 +104,11 @@ object PostsApiService {
         }
         FeedDiskCache.getMemoryPosts(key)?.let { if (it.isNotEmpty()) return@withContext it }
         val payload = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
-        val parsed = parseFeedResponseJson(payload.rawJson, allowLegacyPostParser = (userId == null || userId <= 0L))
+        val parsed = parseFeedResponseJson(
+            responseText = payload.rawJson,
+            allowLegacyPostParser = (userId == null || userId <= 0L),
+            viewerId = userId?.takeIf { it > 0L }
+        )
         val reconciled = FeedDiskCache.applyLocalOverrides(parsed)
         if (reconciled.isNotEmpty()) {
             FeedDiskCache.putMemoryPosts(key, reconciled)
@@ -111,12 +119,17 @@ object PostsApiService {
     /**
      * Loads previously persisted user profile posts from local disk cache (0 KB network, 0 DB hits).
      */
-    suspend fun loadCachedUserPosts(userId: Long): List<Post> = withContext(Dispatchers.IO) {
+    suspend fun loadCachedUserPosts(userId: Long, viewerId: Long? = null): List<Post> = withContext(Dispatchers.IO) {
         if (userId <= 0L) return@withContext emptyList()
-        val key = FeedDiskCache.userPostsKey(userId)
+        val resolvedViewerId = viewerId?.takeIf { it > 0L }
+        val key = FeedDiskCache.userPostsKey(userId, resolvedViewerId)
         FeedDiskCache.getMemoryPosts(key)?.let { if (it.isNotEmpty()) return@withContext it }
         val payload = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
-        val parsed = parseFeedResponseJson(payload.rawJson, allowLegacyPostParser = true)
+        val parsed = parseFeedResponseJson(
+            responseText = payload.rawJson,
+            allowLegacyPostParser = true,
+            viewerId = resolvedViewerId
+        )
         val reconciled = FeedDiskCache.applyLocalOverrides(parsed)
         if (reconciled.isNotEmpty()) {
             FeedDiskCache.putMemoryPosts(key, reconciled)
@@ -182,7 +195,11 @@ object PostsApiService {
                 val reader = BufferedReader(InputStreamReader(conn.inputStream))
                 val responseText = reader.use { it.readText() }.trim()
                 conn.disconnect()
-                val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = false)
+                val parsed = parseFeedResponseJson(
+                    responseText = responseText,
+                    allowLegacyPostParser = false,
+                    viewerId = userId?.takeIf { it > 0L }
+                )
                 if (parsed.isNotEmpty()) {
                     // Preserve server's exact mixed feed order and persist to disk
                     FeedDiskCache.saveStreamSync(
@@ -364,11 +381,14 @@ object PostsApiService {
     suspend fun fetchUserPosts(
         userId: Long,
         limit: Int = 25,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        viewerId: Long? = null
     ): List<Post> = withContext(Dispatchers.IO) {
-        val cacheKey = FeedDiskCache.userPostsKey(userId)
+        val resolvedViewerId = viewerId?.takeIf { it > 0L }
+            ?: UserSessionManager.getCurrentUser()?.id?.takeIf { it > 0L }
+        val cacheKey = FeedDiskCache.userPostsKey(userId, resolvedViewerId)
         if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.USER_POSTS_FRESH_TTL_MS)) {
-            val cached = loadCachedUserPosts(userId)
+            val cached = loadCachedUserPosts(userId, resolvedViewerId)
             if (cached.isNotEmpty()) return@withContext cached
         }
 
@@ -377,16 +397,21 @@ object PostsApiService {
         var rawSaved: String? = null
         var etagSaved: String? = null
         var lastModSaved: String? = null
+        val viewerQuerySuffix = if (resolvedViewerId != null) {
+            "&viewer_id=$resolvedViewerId&viewerId=$resolvedViewerId"
+        } else ""
 
         try {
-            val url = URL("$BASE_URL/api/posts/by-user?user_id=$userId&limit=$limit")
+            val url = URL("$BASE_URL/api/posts/by-user?user_id=$userId&limit=$limit$viewerQuerySuffix")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("x-user-id", userId.toString())
+                if (resolvedViewerId != null) {
+                    setRequestProperty("x-user-id", resolvedViewerId.toString())
+                }
                 if (!forceRefresh) {
                     existingMeta?.etag?.let { setRequestProperty("If-None-Match", it) }
                     existingMeta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
@@ -400,13 +425,17 @@ object PostsApiService {
             if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
                 conn.disconnect()
                 FeedDiskCache.touchStreamNotModified(cacheKey, etagSaved, lastModSaved)
-                return@withContext loadCachedUserPosts(userId)
+                return@withContext loadCachedUserPosts(userId, resolvedViewerId)
             }
 
             if (code in 200..299) {
                 val reader = BufferedReader(InputStreamReader(conn.inputStream))
                 val responseText = reader.use { it.readText() }.trim()
-                val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = false)
+                val parsed = parseFeedResponseJson(
+                    responseText = responseText,
+                    allowLegacyPostParser = false,
+                    viewerId = resolvedViewerId
+                )
                 if (parsed.isNotEmpty()) {
                     result.addAll(parsed)
                     rawSaved = responseText
@@ -420,18 +449,25 @@ object PostsApiService {
         // Fallback to /api/posts?user_id=$userId if empty
         if (result.isEmpty()) {
             try {
-                val url = URL("$BASE_URL/api/posts?user_id=$userId&limit=$limit")
+                val url = URL("$BASE_URL/api/posts?user_id=$userId&limit=$limit$viewerQuerySuffix")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 8000
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("User-Agent", USER_AGENT)
+                    if (resolvedViewerId != null) {
+                        setRequestProperty("x-user-id", resolvedViewerId.toString())
+                    }
                 }
                 if (conn.responseCode in 200..299) {
                     val reader = BufferedReader(InputStreamReader(conn.inputStream))
                     val responseText = reader.use { it.readText() }.trim()
-                    val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = true)
+                    val parsed = parseFeedResponseJson(
+                        responseText = responseText,
+                        allowLegacyPostParser = true,
+                        viewerId = resolvedViewerId
+                    )
                     if (parsed.isNotEmpty()) {
                         result.addAll(parsed)
                         rawSaved = responseText
@@ -454,7 +490,7 @@ object PostsApiService {
             return@withContext FeedDiskCache.applyLocalOverrides(result)
         }
 
-        loadCachedUserPosts(userId)
+        loadCachedUserPosts(userId, resolvedViewerId)
     }
 
     /**
@@ -635,9 +671,93 @@ object PostsApiService {
         null
     }
 
-    fun parseFeedItemToPostExternal(obj: JSONObject): Post? = parseFeedItemToPost(obj)
+    fun parseFeedItemToPostExternal(obj: JSONObject, viewerId: Long? = null): Post? = parseFeedItemToPost(obj, viewerId)
 
-    internal fun parseFeedItemToPost(rawObj: JSONObject): Post? {
+    private fun extractEventRsvpTriple(
+        primary: JSONObject,
+        secondary: JSONObject?,
+        viewerId: Long?
+    ): Triple<String, Int, Int> {
+        fun optIntFromBoth(vararg keys: String): Int? {
+            for (k in keys) {
+                if (primary.has(k) && !primary.isNull(k)) return primary.optInt(k)
+                if (secondary != null && secondary.has(k) && !secondary.isNull(k)) return secondary.optInt(k)
+            }
+            return null
+        }
+
+        val attendeesArr = primary.optJSONArray("attendees")
+            ?: secondary?.optJSONArray("attendees")
+        val interestedArr = primary.optJSONArray("interested_ids")
+            ?: primary.optJSONArray("interested")
+            ?: secondary?.optJSONArray("interested_ids")
+            ?: secondary?.optJSONArray("interested")
+
+        val goingCount = (optIntFromBoth("attending_count", "going_count", "attendees_count")
+            ?: attendeesArr?.length()
+            ?: 0).coerceAtLeast(0)
+        val interestedCount = (optIntFromBoth("interested_count")
+            ?: interestedArr?.length()
+            ?: 0).coerceAtLeast(0)
+
+        var isGoingFromArray = false
+        var isInterestedFromArray = false
+        if (viewerId != null && viewerId > 0L) {
+            if (attendeesArr != null) {
+                for (i in 0 until attendeesArr.length()) {
+                    val v = attendeesArr.optLong(i, -1L)
+                    val objId = attendeesArr.optJSONObject(i)?.optLong("user_id", attendeesArr.optJSONObject(i)?.optLong("id", -1L) ?: -1L) ?: -1L
+                    if (v == viewerId || objId == viewerId) {
+                        isGoingFromArray = true
+                        break
+                    }
+                }
+            }
+            if (interestedArr != null) {
+                for (i in 0 until interestedArr.length()) {
+                    val v = interestedArr.optLong(i, -1L)
+                    val objId = interestedArr.optJSONObject(i)?.optLong("user_id", interestedArr.optJSONObject(i)?.optLong("id", -1L) ?: -1L) ?: -1L
+                    if (v == viewerId || objId == viewerId) {
+                        isInterestedFromArray = true
+                        break
+                    }
+                }
+            }
+        }
+
+        val statusKeys = listOf("user_rsvp_status", "my_rsvp_status", "rsvp_status", "my_status")
+        var rawRsvp = ""
+        for (k in statusKeys) {
+            val v1 = if (primary.has(k) && !primary.isNull(k)) primary.optString(k, "").trim() else ""
+            if (v1.isNotBlank() && !v1.equals("null", ignoreCase = true) && !v1.equals("undefined", ignoreCase = true)) {
+                rawRsvp = v1
+                break
+            }
+            val v2 = if (secondary != null && secondary.has(k) && !secondary.isNull(k)) secondary.optString(k, "").trim() else ""
+            if (v2.isNotBlank() && !v2.equals("null", ignoreCase = true) && !v2.equals("undefined", ignoreCase = true)) {
+                rawRsvp = v2
+                break
+            }
+        }
+
+        val flagGoing = primary.optBoolean("is_going", false) || primary.optBoolean("isGoing", false) ||
+            primary.optBoolean("is_attending", false) || primary.optInt("is_going", 0) == 1 ||
+            (secondary?.optBoolean("is_going", false) == true) || (secondary?.optBoolean("isGoing", false) == true) ||
+            (secondary?.optBoolean("is_attending", false) == true) || (secondary?.optInt("is_going", 0) == 1)
+        val flagInterested = primary.optBoolean("is_interested", false) || primary.optBoolean("isInterested", false) ||
+            primary.optInt("is_interested", 0) == 1 ||
+            (secondary?.optBoolean("is_interested", false) == true) || (secondary?.optBoolean("isInterested", false) == true) ||
+            (secondary?.optInt("is_interested", 0) == 1)
+
+        val resolvedStatus = when {
+            rawRsvp.equals("going", ignoreCase = true) || rawRsvp.equals("attending", ignoreCase = true) || isGoingFromArray || flagGoing -> "going"
+            rawRsvp.equals("interested", ignoreCase = true) || isInterestedFromArray || flagInterested -> "interested"
+            else -> ""
+        }
+        return Triple(resolvedStatus, goingCount, interestedCount)
+    }
+
+    internal fun parseFeedItemToPost(rawObj: JSONObject, viewerId: Long? = null): Post? {
         if (rawObj.optInt("is_deleted", 0) == 1) return null
 
         val dataObj = rawObj.optJSONObject("data") ?: rawObj.optJSONObject("post")
@@ -760,9 +880,24 @@ object PostsApiService {
         val rawDate = obj.optString("created_at").takeIf { it.isNotBlank() && it != "null" }
         val timestamp = formatTimestamp(rawDate)
 
-        val likesCount = obj.optInt("reactions_count", obj.optInt("likesCount", obj.optInt("likes_count", 0)))
-        val commentsCount = obj.optInt("comments_count", obj.optInt("commentsCount", obj.optInt("reviews_count", 0)))
-        val sharesCount = obj.optInt("shares", obj.optInt("shares_count", 0))
+        val likesCount = when {
+            obj.has("reactions_count") && !obj.isNull("reactions_count") -> obj.optInt("reactions_count", 0)
+            obj.has("likes_count") && !obj.isNull("likes_count") -> obj.optInt("likes_count", 0)
+            obj.has("likesCount") && !obj.isNull("likesCount") -> obj.optInt("likesCount", 0)
+            rawObj.has("reactions_count") && !rawObj.isNull("reactions_count") -> rawObj.optInt("reactions_count", 0)
+            rawObj.has("likes_count") && !rawObj.isNull("likes_count") -> rawObj.optInt("likes_count", 0)
+            rawObj.has("likesCount") && !rawObj.isNull("likesCount") -> rawObj.optInt("likesCount", 0)
+            else -> 0
+        }
+        val commentsCount = when {
+            obj.has("comments_count") && !obj.isNull("comments_count") -> obj.optInt("comments_count", 0)
+            obj.has("commentsCount") && !obj.isNull("commentsCount") -> obj.optInt("commentsCount", 0)
+            obj.has("reviews_count") && !obj.isNull("reviews_count") -> obj.optInt("reviews_count", 0)
+            rawObj.has("comments_count") && !rawObj.isNull("comments_count") -> rawObj.optInt("comments_count", 0)
+            rawObj.has("commentsCount") && !rawObj.isNull("commentsCount") -> rawObj.optInt("commentsCount", 0)
+            else -> 0
+        }
+        val sharesCount = obj.optInt("shares", obj.optInt("shares_count", rawObj.optInt("shares", rawObj.optInt("shares_count", 0))))
 
         val source = obj.optString("source").takeIf { it.isNotBlank() && it != "null" } ?: ""
         val itemType = obj.optString("item_type").takeIf { it.isNotBlank() && it != "null" } ?: ""
@@ -797,9 +932,11 @@ object PostsApiService {
             val evDesc = evObj.optString("description").ifBlank {
                 obj.optString("event_description", obj.optString("description", content))
             }
-            val evInterested = obj.optInt("interested_count", evObj.optInt("interested_count", 0))
-            val evGoing = obj.optInt("attending_count", evObj.optInt("going_count", 0))
-            val myRsvp = obj.optString("my_rsvp_status", "")
+            val (resolvedRsvp, evGoing, evInterested) = extractEventRsvpTriple(
+                primary = obj,
+                secondary = if (evObj === obj) rawObj else evObj,
+                viewerId = viewerId
+            )
 
             Event(
                 id = evId,
@@ -810,9 +947,13 @@ object PostsApiService {
                 description = evDesc,
                 interestedCount = evInterested,
                 goingCount = evGoing,
-                isGoing = myRsvp == "going",
-                isInterested = myRsvp == "interested",
-                organizer = author
+                isGoing = resolvedRsvp == "going",
+                isInterested = resolvedRsvp == "interested",
+                organizer = author,
+                userRsvpStatus = resolvedRsvp,
+                likesCount = likesCount,
+                commentsCount = commentsCount,
+                sharesCount = sharesCount
             )
         } else null
 
@@ -977,13 +1118,23 @@ object PostsApiService {
             isEventShare -> {
                 val seObj = obj.optJSONObject("shared_event") ?: obj.optJSONObject("shared_post")
                 if (seObj != null) {
+                    val (sharedRsvp, sharedGoing, sharedInterested) = extractEventRsvpTriple(
+                        primary = seObj,
+                        secondary = obj,
+                        viewerId = viewerId
+                    )
                     val ev = Event(
                         id = seObj.optLong("id", 0L),
                         title = seObj.optString("title", "Event"),
-                        date = seObj.optString("event_date", "Oct 24, 2026"),
+                        date = seObj.optString("event_date", seObj.optString("date", "Oct 24, 2026")),
                         location = seObj.optString("location", "Tanzania"),
-                        imageUrl = seObj.optString("cover_url", ""),
+                        imageUrl = seObj.optString("cover_url", seObj.optString("image", "")),
                         description = seObj.optString("description", ""),
+                        interestedCount = sharedInterested,
+                        goingCount = sharedGoing,
+                        isGoing = sharedRsvp == "going",
+                        isInterested = sharedRsvp == "interested",
+                        userRsvpStatus = sharedRsvp,
                         organizer = author
                     )
                     Post(
@@ -1041,11 +1192,11 @@ object PostsApiService {
             }
             isPostShare -> {
                 val spObj = obj.optJSONObject("shared_post") ?: obj.optJSONObject("sharedPost")
-                spObj?.let { parseFeedItemToPost(it) }
+                spObj?.let { parseFeedItemToPost(it, viewerId) }
             }
             else -> {
                 val spObj = obj.optJSONObject("shared_post") ?: obj.optJSONObject("sharedPost")
-                spObj?.let { parseFeedItemToPost(it) }
+                spObj?.let { parseFeedItemToPost(it, viewerId) }
             }
         }
 
@@ -1060,14 +1211,37 @@ object PostsApiService {
 
         // Reactions list
         val reactionsList = mutableListOf<UserReaction>()
-        val reactionsArr = obj.optJSONArray("reactions") ?: obj.optJSONArray("reactions_preview")
+        val reactionsArr = obj.optJSONArray("reactions")
+            ?: obj.optJSONArray("reactions_preview")
+            ?: rawObj.optJSONArray("reactions")
+            ?: rawObj.optJSONArray("reactions_preview")
         if (reactionsArr != null) {
             for (i in 0 until reactionsArr.length()) {
                 val rObj = reactionsArr.optJSONObject(i) ?: continue
-                val rUid = rObj.optLong("user_id", rObj.optLong("userId", 0L))
-                val rType = rObj.optString("type", "like")
-                val rName = rObj.optString("name", rObj.optString("username", ""))
-                reactionsList.add(UserReaction(userId = rUid, userName = rName, type = rType))
+                val rUserObj = rObj.optJSONObject("user") ?: rObj.optJSONObject("author")
+                val rUid = rObj.optLong("user_id", rObj.optLong("userId", rUserObj?.optLong("id", 0L) ?: 0L))
+                val rType = rObj.optString("type", rObj.optString("reaction", "like")).ifBlank { "like" }
+                val rName = rUserObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("name").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("username", "")
+                val rAvatar = rUserObj?.optString("profile_image_url")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
+                    ?: ""
+                val rUsername = rUserObj?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("username").takeIf { it.isNotBlank() && it != "null" }
+                    ?: ""
+                reactionsList.add(
+                    UserReaction(
+                        userId = rUid,
+                        userName = rName,
+                        userAvatar = rAvatar,
+                        type = rType,
+                        username = rUsername
+                    )
+                )
             }
         }
 
@@ -1140,14 +1314,42 @@ object PostsApiService {
         }
         val finalVideoUrl = videoUrlRaw ?: if (isVideo && isVideoExt) mediaUrl else null
         val finalMediaType = if (isVideo) "video" else if (mediaTypeRaw != null && mediaTypeRaw != "video") mediaTypeRaw else if (resolvedMediaUrls.isNotEmpty()) "image" else null
-        val myReaction = obj.optString("my_reaction").takeIf { it.isNotBlank() && it != "null" }
-        val isLiked = myReaction != null || obj.optBoolean("is_liked", false) || obj.optInt("liked_by_me", 0) == 1
+        val rawMyReaction = listOf(
+            if (obj.has("my_reaction") && !obj.isNull("my_reaction")) obj.optString("my_reaction") else null,
+            if (obj.has("myReaction") && !obj.isNull("myReaction")) obj.optString("myReaction") else null,
+            if (obj.has("user_reaction") && !obj.isNull("user_reaction")) obj.optString("user_reaction") else null,
+            if (obj.has("viewer_reaction") && !obj.isNull("viewer_reaction")) obj.optString("viewer_reaction") else null,
+            if (rawObj.has("my_reaction") && !rawObj.isNull("my_reaction")) rawObj.optString("my_reaction") else null,
+            if (rawObj.has("myReaction") && !rawObj.isNull("myReaction")) rawObj.optString("myReaction") else null,
+            if (rawObj.has("user_reaction") && !rawObj.isNull("user_reaction")) rawObj.optString("user_reaction") else null
+        ).firstOrNull {
+            !it.isNullOrBlank() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.equals("undefined", ignoreCase = true) &&
+                !it.equals("unlike", ignoreCase = true)
+        } ?: viewerId?.takeIf { it > 0L }?.let { vid ->
+            reactionsList.firstOrNull { it.userId == vid }?.type
+        }
+        val isLikedFlag = obj.optBoolean("is_liked", false) ||
+            obj.optBoolean("isLiked", false) ||
+            obj.optInt("liked_by_me", 0) == 1 ||
+            rawObj.optBoolean("is_liked", false) ||
+            rawObj.optBoolean("isLiked", false) ||
+            rawObj.optInt("liked_by_me", 0) == 1
+        val myReaction = rawMyReaction ?: if (isLikedFlag) "like" else null
+        val isLiked = myReaction != null || isLikedFlag
+        val finalLikesCount = maxOf(likesCount, reactionsList.size)
+        val syncedEvent = event?.copy(
+            isLiked = isLiked,
+            myReaction = myReaction,
+            likesCount = finalLikesCount
+        )
 
         val parsedLocation = obj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: rawObj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: metaObj?.optString("location")?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: product?.location?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
-            ?: event?.location?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+            ?: syncedEvent?.location?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
 
         return Post(
             id = id,
@@ -1158,7 +1360,7 @@ object PostsApiService {
             mediaTypes = mediaTypes,
             mediaMeta = resolvedMediaMeta,
             timestamp = timestamp,
-            likesCount = likesCount,
+            likesCount = finalLikesCount,
             commentsCount = commentsCount,
             sharesCount = sharesCount,
             isLiked = isLiked,
@@ -1172,7 +1374,7 @@ object PostsApiService {
             groupImageUrl = groupImage,
             postType = finalPostType,
             product = product,
-            event = event,
+            event = syncedEvent,
             song = song,
             story = story,
             sharedPost = sharedPost,
@@ -1187,7 +1389,7 @@ object PostsApiService {
         )
     }
 
-    private fun parsePostJson(rawObj: JSONObject): Post? {
+    private fun parsePostJson(rawObj: JSONObject, viewerId: Long? = null): Post? {
         if (rawObj.optInt("is_deleted", 0) == 1) return null
 
         val dataObj = rawObj.optJSONObject("data") ?: rawObj.optJSONObject("post")
@@ -1356,6 +1558,66 @@ object PostsApiService {
             ?: rawObj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: metaObj?.optString("location")?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
 
+        val parsedReactions = mutableListOf<UserReaction>()
+        val rArr = obj.optJSONArray("reactions")
+            ?: obj.optJSONArray("reactions_preview")
+            ?: rawObj.optJSONArray("reactions")
+            ?: rawObj.optJSONArray("reactions_preview")
+        if (rArr != null) {
+            for (i in 0 until rArr.length()) {
+                val rObj = rArr.optJSONObject(i) ?: continue
+                val rUserObj = rObj.optJSONObject("user") ?: rObj.optJSONObject("author")
+                val rUid = rObj.optLong("user_id", rObj.optLong("userId", rUserObj?.optLong("id", 0L) ?: 0L))
+                val rType = rObj.optString("type", rObj.optString("reaction", "like")).ifBlank { "like" }
+                val rName = rUserObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("name").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("username", "")
+                val rAvatar = rUserObj?.optString("profile_image_url")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
+                    ?: rObj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
+                    ?: ""
+                parsedReactions.add(UserReaction(userId = rUid, userName = rName, userAvatar = rAvatar, type = rType))
+            }
+        }
+        val parsedLikesCount = maxOf(
+            when {
+                obj.has("reactions_count") && !obj.isNull("reactions_count") -> obj.optInt("reactions_count", 0)
+                obj.has("likes_count") && !obj.isNull("likes_count") -> obj.optInt("likes_count", 0)
+                obj.has("likesCount") && !obj.isNull("likesCount") -> obj.optInt("likesCount", 0)
+                rawObj.has("reactions_count") && !rawObj.isNull("reactions_count") -> rawObj.optInt("reactions_count", 0)
+                rawObj.has("likes_count") && !rawObj.isNull("likes_count") -> rawObj.optInt("likes_count", 0)
+                else -> 0
+            },
+            parsedReactions.size
+        )
+        val parsedCommentsCount = when {
+            obj.has("comments_count") && !obj.isNull("comments_count") -> obj.optInt("comments_count", 0)
+            obj.has("commentsCount") && !obj.isNull("commentsCount") -> obj.optInt("commentsCount", 0)
+            rawObj.has("comments_count") && !rawObj.isNull("comments_count") -> rawObj.optInt("comments_count", 0)
+            else -> 0
+        }
+        val rawMyReact = listOf(
+            if (obj.has("my_reaction") && !obj.isNull("my_reaction")) obj.optString("my_reaction") else null,
+            if (obj.has("myReaction") && !obj.isNull("myReaction")) obj.optString("myReaction") else null,
+            if (obj.has("user_reaction") && !obj.isNull("user_reaction")) obj.optString("user_reaction") else null,
+            if (rawObj.has("my_reaction") && !rawObj.isNull("my_reaction")) rawObj.optString("my_reaction") else null
+        ).firstOrNull {
+            !it.isNullOrBlank() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.equals("undefined", ignoreCase = true) &&
+                !it.equals("unlike", ignoreCase = true)
+        } ?: viewerId?.takeIf { it > 0L }?.let { vid ->
+            parsedReactions.firstOrNull { it.userId == vid }?.type
+        }
+        val parsedIsLikedFlag = obj.optBoolean("is_liked", false) ||
+            obj.optBoolean("isLiked", false) ||
+            obj.optInt("liked_by_me", 0) == 1 ||
+            rawObj.optBoolean("is_liked", false) ||
+            rawObj.optInt("liked_by_me", 0) == 1
+        val parsedMyReaction = rawMyReact ?: if (parsedIsLikedFlag) "like" else null
+        val parsedIsLiked = parsedMyReaction != null || parsedIsLikedFlag
+
         return Post(
             id = id,
             author = author,
@@ -1365,11 +1627,13 @@ object PostsApiService {
             mediaTypes = mediaTypes,
             mediaMeta = resolvedMediaMeta,
             timestamp = timestamp,
-            likesCount = 0,
-            commentsCount = 0,
+            likesCount = parsedLikesCount,
+            commentsCount = parsedCommentsCount,
             sharesCount = sharesCount,
-            isLiked = false,
+            isLiked = parsedIsLiked,
             isSaved = false,
+            myReaction = parsedMyReaction,
+            reactions = parsedReactions,
             location = parsedLocation,
             backgroundStyle = backgroundStyle,
             groupId = groupId,

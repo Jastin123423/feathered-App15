@@ -57,7 +57,7 @@ object EventsApiService {
         val key = FeedDiskCache.eventsKey(currentUserId)
         val cached = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
         try {
-            parseEventsJsonText(cached.rawJson, currentUserId)
+            FeedDiskCache.applyEventOverrides(parseEventsJsonText(cached.rawJson, currentUserId))
         } catch (_: Exception) {
             emptyList()
         }
@@ -74,7 +74,7 @@ object EventsApiService {
         val cacheKey = FeedDiskCache.eventsKey(currentUserId)
         val cachedPayload = FeedDiskCache.readStreamSync(cacheKey)
         val cachedEvents = cachedPayload?.let {
-            try { parseEventsJsonText(it.rawJson, currentUserId) } catch (_: Exception) { emptyList() }
+            try { FeedDiskCache.applyEventOverrides(parseEventsJsonText(it.rawJson, currentUserId)) } catch (_: Exception) { emptyList() }
         } ?: emptyList()
 
         // Fresh cache hit: 0 DB queries, 0 KB network transfer!
@@ -364,10 +364,42 @@ object EventsApiService {
             it.flush()
         }
         val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-        val text = BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim()
+        val ok = code in 200..299
+        val stream = if (ok) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+        val text = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
         conn.disconnect()
-        if (text.startsWith("{")) JSONObject(text) else JSONObject().apply { put("success", code in 200..299) }
+        if (text.startsWith("{")) {
+            JSONObject(text).apply {
+                if (!has("success")) put("success", ok)
+                if (!ok) put("success", false)
+            }
+        } else {
+            JSONObject().apply { put("success", ok) }
+        }
+    }
+
+    private fun JSONObject.extractRsvpInt(vararg keys: String): Int? {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) return optInt(k)
+        }
+        return null
+    }
+
+    private fun JSONObject.extractRsvpStatus(defaultValue: String): String {
+        val candidates = listOf("my_status", "my_rsvp_status", "user_rsvp_status", "rsvp_status")
+        for (k in candidates) {
+            if (has(k)) {
+                if (isNull(k)) return ""
+                val raw = optString(k, "").trim().lowercase(Locale.ROOT)
+                return when (raw) {
+                    "going", "attending" -> "going"
+                    "interested" -> "interested"
+                    "not_going", "none", "null", "undefined", "" -> ""
+                    else -> defaultValue
+                }
+            }
+        }
+        return defaultValue
     }
 
     suspend fun rsvpEventDirect(
@@ -386,19 +418,22 @@ object EventsApiService {
                     put("action", "attend")
                 }
                 val res = postRsvpJson("$base/attend", attendPayload, userId)
-                try {
+                val removeRes: JSONObject? = try {
                     val interestedPayload = JSONObject().apply {
                         put("event_id", eventId)
                         put("user_id", userId)
                         put("action", "remove")
                     }
                     postRsvpJson("$base/interested", interestedPayload, userId)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    null
+                }
 
-                val attCount = if (res.has("attending_count")) res.optInt("attending_count")
-                    else if (res.has("attendees_count")) res.optInt("attendees_count") else null
-                val intCount = if (res.has("interested_count")) res.optInt("interested_count") else null
-                val status = if (res.has("my_status")) res.optString("my_status") else "going"
+                val attCount = removeRes?.extractRsvpInt("attending_count", "going_count", "attendees_count")
+                    ?: res.extractRsvpInt("attending_count", "going_count", "attendees_count")
+                val intCount = removeRes?.extractRsvpInt("interested_count")
+                    ?: res.extractRsvpInt("interested_count")
+                val status = res.extractRsvpStatus("going")
 
                 RsvpResult(
                     success = res.optBoolean("success", true),
@@ -413,19 +448,22 @@ object EventsApiService {
                     put("action", "interested")
                 }
                 val res = postRsvpJson("$base/interested", interestedPayload, userId)
-                try {
+                val removeRes: JSONObject? = try {
                     val attendPayload = JSONObject().apply {
                         put("event_id", eventId)
                         put("user_id", userId)
                         put("action", "remove")
                     }
                     postRsvpJson("$base/attend", attendPayload, userId)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    null
+                }
 
-                val attCount = if (res.has("attending_count")) res.optInt("attending_count")
-                    else if (res.has("attendees_count")) res.optInt("attendees_count") else null
-                val intCount = if (res.has("interested_count")) res.optInt("interested_count") else null
-                val status = if (res.has("my_status")) res.optString("my_status") else "interested"
+                val attCount = removeRes?.extractRsvpInt("attending_count", "going_count", "attendees_count")
+                    ?: res.extractRsvpInt("attending_count", "going_count", "attendees_count")
+                val intCount = removeRes?.extractRsvpInt("interested_count")
+                    ?: res.extractRsvpInt("interested_count")
+                val status = res.extractRsvpStatus("interested")
 
                 RsvpResult(
                     success = res.optBoolean("success", true),
@@ -450,10 +488,9 @@ object EventsApiService {
                     }
                     postRsvpJson("$base/attend", payload, userId)
                 }
-                val attCount = if (res.has("attending_count")) res.optInt("attending_count")
-                    else if (res.has("attendees_count")) res.optInt("attendees_count") else null
-                val intCount = if (res.has("interested_count")) res.optInt("interested_count") else null
-                val status = if (res.has("my_status")) res.optString("my_status") else ""
+                val attCount = res.extractRsvpInt("attending_count", "going_count", "attendees_count")
+                val intCount = res.extractRsvpInt("interested_count")
+                val status = res.extractRsvpStatus("")
 
                 RsvpResult(
                     success = res.optBoolean("success", true),

@@ -62,9 +62,11 @@ import com.unera.social.ui.components.DeleteGroupPostConfirmDialog
 import com.unera.social.ui.components.DiscussionsSheetDialog
 import com.unera.social.ui.components.EditGroupPostModal
 import com.unera.social.ui.components.GalleryViewerDialog
+import com.unera.social.ui.components.ProvideScrollGestureGuard
 import com.unera.social.ui.components.SavePostButton
 import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.ReactionsSheetDialog
+import com.unera.social.ui.components.scrollSafeClickable
 import com.unera.social.ui.navigation.DestinationType
 import com.unera.social.ui.navigation.LocalSmartNavigationController
 import com.unera.social.data.PostsApiService
@@ -930,7 +932,10 @@ fun GroupDetailScreen(
             .fillMaxSize()
             .background(AppColors.bgScreen)
     ) {
+        val groupDetailListState = androidx.compose.foundation.lazy.rememberLazyListState()
+        ProvideScrollGestureGuard(groupDetailListState) {
         LazyColumn(
+            state = groupDetailListState,
             modifier = Modifier.fillMaxSize()
         ) {
         // Cover and Back Header
@@ -1542,6 +1547,7 @@ fun GroupDetailScreen(
                 }
             }
         }
+        }
     }
 
     if (uploadState != null) {
@@ -1643,10 +1649,17 @@ fun GroupDetailScreen(
                 onToggleLikePost(curPost.id, rType)
             },
             onSharePost = {
-                activeDiscussionPost = null
-                navController?.launchInteractiveTransition(DestinationType.OTHER) {
-                    activeSharePost = curPost
-                } ?: run { activeSharePost = curPost }
+                onSharePost(curPost.id)
+            },
+            onSharePostWithDestination = { dest ->
+                onSharePost(curPost.id)
+                val msg = when (dest) {
+                    "group" -> "Shared to group!"
+                    "message" -> "Sent via message!"
+                    "copy" -> "Link copied!"
+                    else -> "Shared to feed!"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             },
             onSavePost = {
                 val matchedGroupPost = allPosts.find { it.id == curPost.id }
@@ -1859,14 +1872,14 @@ fun GroupPostCard(
                         .size(42.dp)
                         .clip(CircleShape)
                         .border(1.dp, AppColors.border, CircleShape)
-                        .clickable { onProfileClick(post.author.id) },
+                        .scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) },
                     contentScale = ContentScale.Crop
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { onProfileClick(post.author.id) }
+                        modifier = Modifier.scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) }
                     ) {
                         Text(
                             text = post.author.name,
@@ -2164,7 +2177,7 @@ fun GroupPostCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onComment)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onComment)
                     )
                     Text(
                         text = "•",
@@ -2181,7 +2194,7 @@ fun GroupPostCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onShare)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onShare)
                     )
                 }
             }
@@ -2229,7 +2242,7 @@ fun GroupPostCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
                             .background(postActionPillBackground())
-                            .clickable(onClick = onShare)
+                            .scrollSafeClickable(onClick = onShare)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("share_post_btn_${post.id}"),
                         verticalAlignment = Alignment.CenterVertically
@@ -2310,7 +2323,7 @@ fun GroupPostCard(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(commentBubbleBackgroundColor())
-                                    .clickable(onClick = onComment)
+                                    .scrollSafeClickable(onClick = onComment)
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column {
@@ -2357,7 +2370,7 @@ fun GroupPostCard(
                                 }
                                 val commentLikeColor = if (currentComment.isLiked) AppColors.primaryBlue else AppColors.textSecondary
                                 Row(
-                                    modifier = Modifier.clickable(onClick = onComment),
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onComment),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -2384,7 +2397,7 @@ fun GroupPostCard(
                                     color = AppColors.textSecondary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.clickable(onClick = onComment)
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onComment)
                                 )
                             }
                         }
@@ -2429,7 +2442,7 @@ fun GroupPostCard(
                                     drawPath(path, color = threadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                                 }
                                 .padding(start = 42.dp, top = 6.dp, bottom = 2.dp)
-                                .clickable(onClick = onComment),
+                                .scrollSafeClickable(showIndication = false, onClick = onComment),
                             verticalAlignment = Alignment.Top
                         ) {
                             FeatheredAvatar(

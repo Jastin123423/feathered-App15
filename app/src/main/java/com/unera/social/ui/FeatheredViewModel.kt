@@ -804,6 +804,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 if (myFollowingSet.contains(u.id)) u.copy(isFollowing = true) else u
             }
             val savedIdsSnapshot = _uiState.value.savedPostIds
+            val liveEventsById = _uiState.value.events.associateBy { it.id }
             val enrichedPosts = enrichPostsWithAuthors(livePosts, currentUsers).map { p ->
                 val uId = if (p.userId > 0L) p.userId else p.author.id
                 val authorWithFollow = if (myFollowingSet.contains(uId)) {
@@ -811,7 +812,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 } else p.author
                 val cached = CommentsCache.getCachedComments(CommentsCache.resolveItemType(p), p.id)
                 val finalComments = if (p.comments.isNotEmpty()) p.comments else (cached ?: p.comments)
-                p.copy(
+                val syncedEventPost = syncEventIntoPost(p, liveEventsById)
+                syncedEventPost.copy(
                     author = authorWithFollow,
                     comments = finalComments,
                     isSaved = savedIdsSnapshot.contains(p.id)
@@ -850,6 +852,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             SmartNavigationCache.markScreenRefreshed("FEED")
             enrichedPosts.forEach { SmartNavigationCache.cachePost(it) }
 
+            // If the feed contains event cards, ensure authoritative /api/events RSVP state & counts are synced onto FeedScreen
+            val hasEventCards = enrichedPosts.any { it.event != null || it.sharedPost?.event != null }
+            if (hasEventCards && (_uiState.value.events.isEmpty() || forceRefresh)) {
+                refreshLiveEvents(forceRefresh = forceRefresh)
+            }
+
             // Light author backfill (capped to 6 missing authors to protect DB read budget)
             val missingUserIds = enrichedPosts
                 .map { if (it.userId > 0L) it.userId else it.author.id }
@@ -876,14 +884,143 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun activeViewerIdOrNull(): Long? {
+        val state = _uiState.value
+        return if (state.isLoggedIn && !state.isGuest && state.currentUser.id > 0L) {
+            state.currentUser.id
+        } else null
+    }
+
+    private fun syncEventIntoPost(post: Post, liveEventsById: Map<Long, Event>): Post {
+        if (liveEventsById.isEmpty()) return post
+        var updated = post
+        post.event?.let { ev ->
+            liveEventsById[ev.id]?.let { liveEv ->
+                val resolvedRsvp = liveEv.userRsvpStatus.ifBlank {
+                    when {
+                        liveEv.isGoing -> "going"
+                        liveEv.isInterested -> "interested"
+                        else -> ""
+                    }
+                }
+                updated = updated.copy(
+                    event = ev.copy(
+                        userRsvpStatus = resolvedRsvp,
+                        isGoing = resolvedRsvp == "going",
+                        isInterested = resolvedRsvp == "interested",
+                        goingCount = liveEv.goingCount,
+                        interestedCount = liveEv.interestedCount
+                    )
+                )
+            }
+        }
+        post.sharedPost?.event?.let { sharedEv ->
+            liveEventsById[sharedEv.id]?.let { liveEv ->
+                val resolvedRsvp = liveEv.userRsvpStatus.ifBlank {
+                    when {
+                        liveEv.isGoing -> "going"
+                        liveEv.isInterested -> "interested"
+                        else -> ""
+                    }
+                }
+                updated = updated.copy(
+                    sharedPost = updated.sharedPost?.copy(
+                        event = sharedEv.copy(
+                            userRsvpStatus = resolvedRsvp,
+                            isGoing = resolvedRsvp == "going",
+                            isInterested = resolvedRsvp == "interested",
+                            goingCount = liveEv.goingCount,
+                            interestedCount = liveEv.interestedCount
+                        )
+                    )
+                )
+            }
+        }
+        return updated
+    }
+
+    private fun mergeKnownFeedReactionsIntoProfilePosts(posts: List<Post>): List<Post> {
+        val state = _uiState.value
+        val feedById = (state.posts + state.videoPosts).associateBy { it.id }
+        val eventsById = state.events.associateBy { it.id }
+        return posts.map { post ->
+            val feedMatch = feedById[post.id]
+            val withReaction = if (feedMatch != null) {
+                val resolvedMyReaction = post.myReaction ?: feedMatch.myReaction
+                val resolvedIsLiked = post.isLiked || feedMatch.isLiked || resolvedMyReaction != null
+                val resolvedReactions = if (post.reactions.isNotEmpty()) post.reactions else feedMatch.reactions
+                val resolvedLikesCount = maxOf(post.likesCount, feedMatch.likesCount, resolvedReactions.size)
+                post.copy(
+                    myReaction = resolvedMyReaction,
+                    isLiked = resolvedIsLiked,
+                    likesCount = resolvedLikesCount,
+                    reactions = resolvedReactions
+                )
+            } else post
+            syncEventIntoPost(withReaction, eventsById)
+        }
+    }
+
+    /**
+     * Hydrates viewer reaction state & reaction summary icons on UserProfile posts via
+     * GET /api/posts/{id}/reactions?viewerId=... whenever /api/posts/by-user omits my_reaction/reactions.
+     */
+    private fun hydrateProfilePostReactionsIfNeeded(profileUserId: Long, posts: List<Post>, viewerId: Long?) {
+        val resolvedViewerId = viewerId?.takeIf { it > 0L } ?: 0L
+        if (posts.isEmpty()) return
+        val candidates = posts.filter { p ->
+            p.id > 0L && (
+                (p.likesCount > 0 && p.reactions.isEmpty()) ||
+                (resolvedViewerId > 0L && p.likesCount > 0 && p.myReaction == null)
+            )
+        }.take(10)
+        if (candidates.isEmpty()) return
+
+        launchSafe {
+            val updatesById = mutableMapOf<Long, com.unera.social.data.LiveReactionsResult>()
+            for (candidate in candidates) {
+                val res = FeedInteractionApiService.fetchReactionsDetailed(candidate, resolvedViewerId)
+                if (res.success) {
+                    updatesById[candidate.id] = res
+                }
+            }
+            if (updatesById.isEmpty()) return@launchSafe
+            _uiState.update { state ->
+                fun patchPost(p: Post): Post {
+                    val live = updatesById[p.id] ?: return p
+                    val finalMyReaction = live.myReaction ?: p.myReaction
+                    return p.copy(
+                        likesCount = live.count,
+                        myReaction = finalMyReaction,
+                        isLiked = finalMyReaction != null,
+                        reactions = if (live.reactions.isNotEmpty()) live.reactions else p.reactions
+                    )
+                }
+                val updatedProfileList = state.userProfilePosts[profileUserId]?.map { patchPost(it) }
+                if (updatedProfileList != null) {
+                    SmartNavigationCache.cacheProfilePosts(profileUserId, updatedProfileList)
+                }
+                state.copy(
+                    userProfilePosts = if (updatedProfileList != null) {
+                        state.userProfilePosts + (profileUserId to updatedProfileList)
+                    } else state.userProfilePosts,
+                    posts = state.posts.map { patchPost(it) }
+                )
+            }
+        }
+    }
+
     fun fetchUserProfilePosts(userId: Long, showLoadingIndicator: Boolean = true, forceRefresh: Boolean = false) {
         launchSafe {
-            val cacheKey = FeedDiskCache.userPostsKey(userId)
+            val viewerId = activeViewerIdOrNull()
+            val cacheKey = FeedDiskCache.userPostsKey(userId, viewerId)
             // Instant hydration from persistent disk cache
             if (_uiState.value.userProfilePosts[userId].isNullOrEmpty()) {
-                val diskCached = PostsApiService.loadCachedUserPosts(userId)
+                val diskCached = PostsApiService.loadCachedUserPosts(userId, viewerId = viewerId)
                 if (diskCached.isNotEmpty()) {
-                    val enrichedDisk = applySavedFlags(enrichPostsWithAuthors(diskCached, _uiState.value.users), _uiState.value.savedPostIds)
+                    val enrichedDisk = mergeKnownFeedReactionsIntoProfilePosts(
+                        applySavedFlags(enrichPostsWithAuthors(diskCached, _uiState.value.users), _uiState.value.savedPostIds)
+                    )
                     _uiState.update { state ->
                         state.copy(
                             userProfilePosts = state.userProfilePosts + (userId to applySavedFlags(enrichedDisk, state.savedPostIds)),
@@ -896,15 +1033,22 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.USER_POSTS_FRESH_TTL_MS) &&
                 !_uiState.value.userProfilePosts[userId].isNullOrEmpty()
             ) {
+                hydrateProfilePostReactionsIfNeeded(userId, _uiState.value.userProfilePosts[userId].orEmpty(), viewerId)
                 return@launchSafe
             }
 
             if (showLoadingIndicator && (_uiState.value.userProfilePosts[userId].isNullOrEmpty())) {
                 _uiState.update { it.copy(isProfilePostsLoading = true) }
             }
-            val userPosts = PostsApiService.fetchUserPosts(userId, forceRefresh = forceRefresh)
+            val userPosts = PostsApiService.fetchUserPosts(
+                userId = userId,
+                forceRefresh = forceRefresh,
+                viewerId = viewerId
+            )
             val currentUsers = _uiState.value.users
-            val enriched = applySavedFlags(enrichPostsWithAuthors(userPosts, currentUsers), _uiState.value.savedPostIds)
+            val enriched = mergeKnownFeedReactionsIntoProfilePosts(
+                applySavedFlags(enrichPostsWithAuthors(userPosts, currentUsers), _uiState.value.savedPostIds)
+            )
             SmartNavigationCache.cacheProfilePosts(userId, enriched)
             _uiState.update { state ->
                 val synced = applySavedFlags(enriched, state.savedPostIds)
@@ -914,6 +1058,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     isProfilePostsLoading = false
                 )
             }
+            hydrateProfilePostReactionsIfNeeded(userId, enriched, viewerId)
         }
     }
 
@@ -941,9 +1086,18 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             val liveEvents = EventsApiService.fetchLiveEvents(uid, forceRefresh = forceRefresh)
             if (liveEvents.isNotEmpty()) {
                 val enriched = enrichEventsWithOrganizers(liveEvents, _uiState.value.users)
+                val eventsById = enriched.associateBy { it.id }
                 SmartNavigationCache.markScreenRefreshed("EVENTS")
                 _uiState.update { state ->
-                    state.copy(events = enriched)
+                    state.copy(
+                        events = enriched,
+                        posts = state.posts.map { p -> syncEventIntoPost(p, eventsById) },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p -> syncEventIntoPost(p, eventsById) }
+                        },
+                        hashtagPosts = state.hashtagPosts.map { p -> syncEventIntoPost(p, eventsById) },
+                        savedPosts = state.savedPosts.map { p -> syncEventIntoPost(p, eventsById) }
+                    )
                 }
             }
         }
@@ -1557,40 +1711,103 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            val currentUserSnapshot = _uiState.value.currentUser
             val liveResult = FeedInteractionApiService.reactToFeedItem(
                 post = post,
-                userId = _uiState.value.currentUser.id,
+                userId = currentUserSnapshot.id,
                 reactionType = finalReactionToSend
             )
+            if (!liveResult.success) {
+                // Roll back optimistic state on server/network failure
+                val prevReaction = post.myReaction
+                val prevLiked = post.isLiked || prevReaction != null
+                val prevCount = post.likesCount
+                _uiState.update { state ->
+                    fun rollbackPost(p: Post): Post {
+                        val existingWithoutMe = p.reactions.filter { it.userId != currentUserSnapshot.id }
+                        val restoredReactions = if (prevReaction != null) {
+                            existingWithoutMe + UserReaction(
+                                currentUserSnapshot.id,
+                                currentUserSnapshot.name,
+                                currentUserSnapshot.profileImageUrl,
+                                prevReaction
+                            )
+                        } else existingWithoutMe
+                        return p.copy(
+                            isLiked = prevLiked,
+                            myReaction = prevReaction,
+                            likesCount = prevCount,
+                            reactions = restoredReactions,
+                            product = p.product?.copy(isLiked = prevLiked, myReaction = prevReaction, likesCount = prevCount),
+                            song = p.song?.copy(stats = p.song.stats.copy(likes = prevCount.toLong()))
+                        )
+                    }
+                    val rolledProfilePosts = state.userProfilePosts.mapValues { (profileUid, list) ->
+                        val mapped = list.map { p -> if (isMatchingPostTarget(p, post)) rollbackPost(p) else p }
+                        if (mapped !== list) SmartNavigationCache.cacheProfilePosts(profileUid, mapped)
+                        mapped
+                    }
+                    state.copy(
+                        posts = state.posts.map { p -> if (isMatchingPostTarget(p, post)) rollbackPost(p) else p },
+                        videoPosts = state.videoPosts.map { p -> if (isMatchingPostTarget(p, post)) rollbackPost(p) else p },
+                        userProfilePosts = rolledProfilePosts,
+                        hashtagPosts = state.hashtagPosts.map { p -> if (isMatchingPostTarget(p, post)) rollbackPost(p) else p },
+                        savedPosts = state.savedPosts.map { p -> if (isMatchingPostTarget(p, post)) rollbackPost(p) else p },
+                        selectedPostForComments = state.selectedPostForComments?.let { sel ->
+                            if (isMatchingPostTarget(sel, post)) rollbackPost(sel) else sel
+                        }
+                    )
+                }
+                return@launch
+            }
+
             _uiState.update { state ->
                 val finalMyReaction = liveResult.myReaction
                 val finalCount = liveResult.reactionsCount
                 val finalLiked = finalMyReaction != null
-                fun applyLiveToPost(p: Post): Post = p.copy(
-                    isLiked = finalLiked,
-                    myReaction = finalMyReaction,
-                    likesCount = finalCount,
-                    sharesCount = liveResult.sharesCount ?: p.sharesCount,
-                    commentsCount = liveResult.commentsCount ?: p.commentsCount,
-                    product = p.product?.copy(
+                fun applyLiveToPost(p: Post): Post {
+                    val existingWithoutMe = p.reactions.filter { it.userId != currentUserSnapshot.id }
+                    val updatedReactions = if (finalMyReaction != null) {
+                        existingWithoutMe + UserReaction(
+                            currentUserSnapshot.id,
+                            currentUserSnapshot.name,
+                            currentUserSnapshot.profileImageUrl,
+                            finalMyReaction
+                        )
+                    } else existingWithoutMe
+                    return p.copy(
                         isLiked = finalLiked,
                         myReaction = finalMyReaction,
                         likesCount = finalCount,
-                        sharesCount = liveResult.sharesCount ?: p.product.sharesCount,
-                        commentsCount = liveResult.commentsCount ?: p.product.commentsCount
-                    ),
-                    song = p.song?.copy(
-                        stats = p.song.stats.copy(
-                            likes = finalCount.toLong(),
-                            shares = (liveResult.sharesCount ?: p.sharesCount).toLong()
+                        reactions = updatedReactions,
+                        sharesCount = liveResult.sharesCount ?: p.sharesCount,
+                        commentsCount = liveResult.commentsCount ?: p.commentsCount,
+                        product = p.product?.copy(
+                            isLiked = finalLiked,
+                            myReaction = finalMyReaction,
+                            likesCount = finalCount,
+                            sharesCount = liveResult.sharesCount ?: p.product.sharesCount,
+                            commentsCount = liveResult.commentsCount ?: p.product.commentsCount
+                        ),
+                        song = p.song?.copy(
+                            stats = p.song.stats.copy(
+                                likes = finalCount.toLong(),
+                                shares = (liveResult.sharesCount ?: p.sharesCount).toLong()
+                            )
                         )
                     )
-                )
+                }
                 val updatedPosts = state.posts.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
                 val updatedVideoPosts = state.videoPosts.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
-                val updatedProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
-                    list.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
+                val updatedProfilePosts = state.userProfilePosts.mapValues { (profileUid, list) ->
+                    val mapped = list.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
+                    if (list.any { isMatchingPostTarget(it, post) }) {
+                        SmartNavigationCache.cacheProfilePosts(profileUid, mapped)
+                    }
+                    mapped
                 }
+                val updatedHashtagPosts = state.hashtagPosts.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
+                val updatedSavedPosts = state.savedPosts.map { p -> if (isMatchingPostTarget(p, post)) applyLiveToPost(p) else p }
                 val updatedEvents = if (isEventTarget) {
                     state.events.map { ev ->
                         if (ev.id == targetEventId) {
@@ -1641,6 +1858,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     posts = updatedPosts,
                     videoPosts = updatedVideoPosts,
                     userProfilePosts = updatedProfilePosts,
+                    hashtagPosts = updatedHashtagPosts,
+                    savedPosts = updatedSavedPosts,
                     events = updatedEvents,
                     products = updatedProducts,
                     songs = updatedSongs,
@@ -1648,6 +1867,19 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     selectedPostForComments = updatedSel
                 )
             }
+            // Persist verified reaction to disk cache & invalidate stale profile/feed snapshots
+            FeedDiskCache.recordPostReaction(
+                postId = post.id,
+                myReaction = liveResult.myReaction,
+                likesCount = liveResult.reactionsCount,
+                commentsCount = liveResult.commentsCount,
+                sharesCount = liveResult.sharesCount
+            )
+            val authorUid = if (post.author.id > 0L) post.author.id else post.userId
+            if (authorUid > 0L) {
+                FeedDiskCache.markAllUserPostsDirty(authorUid)
+            }
+            FeedDiskCache.markAllFeedsDirty()
         }
     }
 
@@ -2183,6 +2415,44 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun syncReplyFromSheet(postId: Long, parentCommentId: Long, confirmedReply: Comment) {
+        fun attachReply(comments: List<Comment>): List<Comment> {
+            return comments.map { c ->
+                if (c.id == parentCommentId) {
+                    val mergedReplies = (c.replies.filter { it.id != confirmedReply.id } + confirmedReply)
+                        .distinctBy { it.id }
+                        .sortedBy { it.id }
+                    c.copy(replies = mergedReplies)
+                } else c
+            }
+        }
+        _uiState.update { state ->
+            state.copy(
+                posts = state.posts.map { p ->
+                    if (p.id == postId) p.copy(comments = attachReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                videoPosts = state.videoPosts.map { p ->
+                    if (p.id == postId) p.copy(comments = attachReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                hashtagPosts = state.hashtagPosts.map { p ->
+                    if (p.id == postId) p.copy(comments = attachReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p ->
+                        if (p.id == postId) p.copy(comments = attachReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                    }
+                },
+                groupPosts = state.groupPosts.map { gp ->
+                    if (gp.id == postId) gp.copy(comments = attachReply(gp.comments), commentsCount = gp.commentsCount + 1) else gp
+                },
+                selectedPostForComments = state.selectedPostForComments?.let { sel ->
+                    if (sel.id == postId) sel.copy(comments = attachReply(sel.comments), commentsCount = sel.commentsCount + 1) else sel
+                }
+            )
+        }
+        refreshActiveHashtagIfNeeded()
+    }
+
     fun addReply(postId: Long, parentCommentId: Long, replyText: String, replyToAuthorName: String? = null) {
         if (_uiState.value.isGuest || !_uiState.value.isLoggedIn) {
             openAuth("login")
@@ -2201,49 +2471,44 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             replyToAuthorName = replyToAuthorName
         )
 
-        _uiState.update { state ->
-            val updatedPosts = state.posts.map { p ->
-                if (p.id == postId) {
-                    val updatedComments = p.comments.map { c ->
-                        if (c.id == parentCommentId) {
-                            c.copy(replies = c.replies.filter { it.id != tempId } + newReply)
-                        } else c
-                    }
-                    p.copy(comments = updatedComments, commentsCount = p.commentsCount + 1)
-                } else p
+        fun insertReply(comments: List<Comment>): List<Comment> {
+            return comments.map { c ->
+                if (c.id == parentCommentId) {
+                    c.copy(replies = c.replies.filter { it.id != tempId } + newReply)
+                } else c
             }
-            val updatedVideoPosts = state.videoPosts.map { p ->
-                if (p.id == postId) {
-                    val updatedComments = p.comments.map { c ->
-                        if (c.id == parentCommentId) {
-                            c.copy(replies = c.replies.filter { it.id != tempId } + newReply)
-                        } else c
-                    }
-                    p.copy(comments = updatedComments, commentsCount = p.commentsCount + 1)
-                } else p
-            }
-            val updatedSel = if (state.selectedPostForComments?.id == postId) {
-                val updatedComments = (state.selectedPostForComments?.comments ?: emptyList()).map { c ->
-                    if (c.id == parentCommentId) {
-                        c.copy(replies = c.replies.filter { it.id != tempId } + newReply)
-                    } else c
-                }
-                state.selectedPostForComments?.copy(
-                    comments = updatedComments,
-                    commentsCount = (state.selectedPostForComments?.commentsCount ?: 0) + 1
-                )
-            } else state.selectedPostForComments
+        }
 
+        _uiState.update { state ->
             state.copy(
-                posts = updatedPosts,
-                videoPosts = updatedVideoPosts,
-                selectedPostForComments = updatedSel
+                posts = state.posts.map { p ->
+                    if (p.id == postId) p.copy(comments = insertReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                videoPosts = state.videoPosts.map { p ->
+                    if (p.id == postId) p.copy(comments = insertReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                hashtagPosts = state.hashtagPosts.map { p ->
+                    if (p.id == postId) p.copy(comments = insertReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                },
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p ->
+                        if (p.id == postId) p.copy(comments = insertReply(p.comments), commentsCount = p.commentsCount + 1) else p
+                    }
+                },
+                groupPosts = state.groupPosts.map { gp ->
+                    if (gp.id == postId) gp.copy(comments = insertReply(gp.comments), commentsCount = gp.commentsCount + 1) else gp
+                },
+                selectedPostForComments = state.selectedPostForComments?.let { sel ->
+                    if (sel.id == postId) sel.copy(comments = insertReply(sel.comments), commentsCount = sel.commentsCount + 1) else sel
+                }
             )
         }
 
         val targetPost = _uiState.value.selectedPostForComments?.takeIf { it.id == postId }
             ?: _uiState.value.posts.find { it.id == postId }
+            ?: _uiState.value.videoPosts.find { it.id == postId }
             ?: _uiState.value.hashtagPosts.find { it.id == postId }
+            ?: _uiState.value.userProfilePosts.values.flatten().find { it.id == postId }
             ?: Post(id = postId, author = author, content = "", timestamp = "")
         val resolvedReplyMentionIds = SocialEntityParser.resolveMentionedUserIds(
             text = replyText.trim(),
@@ -2258,6 +2523,34 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 parentCommentId = parentCommentId,
                 mentionedUserIds = resolvedReplyMentionIds
             )
+            if (result?.comment != null) {
+                val confirmed = result.comment.copy(
+                    parentCommentId = parentCommentId,
+                    replyToAuthorName = result.comment.replyToAuthorName ?: replyToAuthorName
+                )
+                fun replaceTemp(comments: List<Comment>): List<Comment> {
+                    return comments.map { c ->
+                        if (c.id == parentCommentId) {
+                            val updated = c.replies.map { r -> if (r.id == tempId) confirmed else r }.distinctBy { it.id }
+                            c.copy(replies = updated)
+                        } else c
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        posts = state.posts.map { p -> if (p.id == postId) p.copy(comments = replaceTemp(p.comments)) else p },
+                        videoPosts = state.videoPosts.map { p -> if (p.id == postId) p.copy(comments = replaceTemp(p.comments)) else p },
+                        hashtagPosts = state.hashtagPosts.map { p -> if (p.id == postId) p.copy(comments = replaceTemp(p.comments)) else p },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p -> if (p.id == postId) p.copy(comments = replaceTemp(p.comments)) else p }
+                        },
+                        groupPosts = state.groupPosts.map { gp -> if (gp.id == postId) gp.copy(comments = replaceTemp(gp.comments)) else gp },
+                        selectedPostForComments = state.selectedPostForComments?.let { sel ->
+                            if (sel.id == postId) sel.copy(comments = replaceTemp(sel.comments)) else sel
+                        }
+                    )
+                }
+            }
             if (resolvedReplyMentionIds.isNotEmpty()) {
                 NotificationsApiService.sendMentionNotifications(
                     actorId = author.id,
@@ -2363,54 +2656,153 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun updateCommentTree(
+        comments: List<Comment>,
+        commentId: Long,
+        transform: (Comment) -> Comment
+    ): List<Comment> {
+        return comments.map { c ->
+            when {
+                c.id == commentId -> transform(c)
+                c.replies.isNotEmpty() -> c.copy(replies = updateCommentTree(c.replies, commentId, transform))
+                else -> c
+            }
+        }
+    }
+
+    fun syncCommentLikeFromSheet(
+        postId: Long,
+        commentId: Long,
+        isLiked: Boolean,
+        likesCount: Int,
+        reactionType: String?
+    ) {
+        val apply: (Comment) -> Comment = { c ->
+            c.copy(isLiked = isLiked, likesCount = likesCount, myReaction = reactionType)
+        }
+        CommentsCache.updateCachedComment(commentId, apply)
+        _uiState.update { state ->
+            state.copy(
+                posts = state.posts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, apply)) else p
+                },
+                videoPosts = state.videoPosts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, apply)) else p
+                },
+                hashtagPosts = state.hashtagPosts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, apply)) else p
+                },
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p ->
+                        if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, apply)) else p
+                    }
+                },
+                groupPosts = state.groupPosts.map { gp ->
+                    if (postId <= 0L || gp.id == postId) gp.copy(comments = updateCommentTree(gp.comments, commentId, apply)) else gp
+                },
+                selectedPostForComments = state.selectedPostForComments?.let {
+                    if (postId <= 0L || it.id == postId) it.copy(comments = updateCommentTree(it.comments, commentId, apply)) else it
+                }
+            )
+        }
+    }
+
     fun likeComment(commentId: Long) {
         likeComment(0L, commentId)
     }
 
     fun likeComment(postId: Long, commentId: Long) {
-        CommentsCache.updateCachedComment(commentId) { c ->
+        if (_uiState.value.isGuest || !_uiState.value.isLoggedIn || _uiState.value.currentUser.id <= 0L) {
+            openAuth("login")
+            return
+        }
+        if (commentId <= 0L) return
+
+        val toggle: (Comment) -> Comment = { c ->
             val newLiked = !c.isLiked
             val newCount = if (newLiked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
-            c.copy(isLiked = newLiked, likesCount = newCount)
+            c.copy(
+                isLiked = newLiked,
+                myReaction = if (newLiked) (c.myReaction ?: "like") else null,
+                likesCount = newCount
+            )
         }
-        val post = _uiState.value.posts.find { it.id == postId }
+        CommentsCache.updateCachedComment(commentId, toggle)
+        val post = _uiState.value.selectedPostForComments?.takeIf { postId <= 0L || it.id == postId }
+            ?: _uiState.value.posts.find { it.id == postId }
             ?: _uiState.value.videoPosts.find { it.id == postId }
-            ?: _uiState.value.selectedPostForComments
+            ?: _uiState.value.hashtagPosts.find { it.id == postId }
+            ?: _uiState.value.userProfilePosts.values.flatten().find { it.id == postId }
+
         _uiState.update { state ->
-            fun updateCommentList(comments: List<Comment>): List<Comment> {
-                return comments.map { c ->
-                    if (c.id == commentId) {
-                        val newLiked = !c.isLiked
-                        val newCount = if (newLiked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
-                        c.copy(isLiked = newLiked, likesCount = newCount)
-                    } else c
-                }
-            }
-            val updatedPosts = state.posts.map { p ->
-                if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentList(p.comments)) else p
-            }
-            val updatedVideoPosts = state.videoPosts.map { p ->
-                if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentList(p.comments)) else p
-            }
-            val updatedGroupPosts = state.groupPosts.map { gp ->
-                if (postId <= 0L || gp.id == postId) gp.copy(comments = updateCommentList(gp.comments)) else gp
-            }
             state.copy(
-                posts = updatedPosts,
-                videoPosts = updatedVideoPosts,
-                groupPosts = updatedGroupPosts,
+                posts = state.posts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, toggle)) else p
+                },
+                videoPosts = state.videoPosts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, toggle)) else p
+                },
+                hashtagPosts = state.hashtagPosts.map { p ->
+                    if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, toggle)) else p
+                },
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p ->
+                        if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, toggle)) else p
+                    }
+                },
+                groupPosts = state.groupPosts.map { gp ->
+                    if (postId <= 0L || gp.id == postId) gp.copy(comments = updateCommentTree(gp.comments, commentId, toggle)) else gp
+                },
                 selectedPostForComments = state.selectedPostForComments?.let {
-                    if (postId <= 0L || it.id == postId) it.copy(comments = updateCommentList(it.comments)) else it
+                    if (postId <= 0L || it.id == postId) it.copy(comments = updateCommentTree(it.comments, commentId, toggle)) else it
                 }
             )
         }
         val targetPost = post ?: Post(id = postId, author = _uiState.value.currentUser, content = "", timestamp = "")
+        val itemType = CommentsCache.resolveItemType(targetPost)
+        val userId = _uiState.value.currentUser.id
         viewModelScope.launch {
-            FeedInteractionApiService.likeComment(
-                itemType = targetPost.postType,
+            val res = FeedInteractionApiService.likeCommentDetailed(
+                itemType = itemType,
                 commentId = commentId,
-                userId = _uiState.value.currentUser.id
+                userId = userId
             )
+            if (res.success && (res.isLiked != null || res.likesCount != null)) {
+                val reconcile: (Comment) -> Comment = { c ->
+                    val finalLiked = res.isLiked ?: c.isLiked
+                    val finalCount = res.likesCount ?: c.likesCount
+                    c.copy(
+                        isLiked = finalLiked,
+                        myReaction = if (finalLiked) (c.myReaction ?: "like") else null,
+                        likesCount = finalCount
+                    )
+                }
+                CommentsCache.updateCachedComment(commentId, reconcile)
+                _uiState.update { state ->
+                    state.copy(
+                        posts = state.posts.map { p ->
+                            if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, reconcile)) else p
+                        },
+                        videoPosts = state.videoPosts.map { p ->
+                            if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, reconcile)) else p
+                        },
+                        hashtagPosts = state.hashtagPosts.map { p ->
+                            if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, reconcile)) else p
+                        },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p ->
+                                if (postId <= 0L || p.id == postId) p.copy(comments = updateCommentTree(p.comments, commentId, reconcile)) else p
+                            }
+                        },
+                        groupPosts = state.groupPosts.map { gp ->
+                            if (postId <= 0L || gp.id == postId) gp.copy(comments = updateCommentTree(gp.comments, commentId, reconcile)) else gp
+                        },
+                        selectedPostForComments = state.selectedPostForComments?.let {
+                            if (postId <= 0L || it.id == postId) it.copy(comments = updateCommentTree(it.comments, commentId, reconcile)) else it
+                        }
+                    )
+                }
+            }
         }
     }
 
@@ -3523,8 +3915,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         val currentEvent = _uiState.value.events.find { it.id == eventId }
-            ?: _uiState.value.posts.find { it.id == eventId && it.event != null }?.event
-            ?: _uiState.value.posts.mapNotNull { it.event }.find { it.id == eventId }
+            ?: _uiState.value.posts.find { it.event?.id == eventId }?.event
+            ?: _uiState.value.posts.find { it.sharedPost?.event?.id == eventId }?.sharedPost?.event
+            ?: _uiState.value.userProfilePosts.values.asSequence().flatten().mapNotNull { it.event ?: it.sharedPost?.event }.find { it.id == eventId }
 
         val actualPrevStatus = if (prevStatus.isNotBlank()) prevStatus else (currentEvent?.userRsvpStatus ?: if (currentEvent?.isGoing == true) "going" else if (currentEvent?.isInterested == true) "interested" else "")
 
@@ -3554,34 +3947,43 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         val targetStatus = if (newStatus == "not_going") "" else newStatus
-        val isGoing = targetStatus == "going"
-        val isInterested = targetStatus == "interested"
+
+        fun applyRsvpToEvent(ev: Event, status: String, att: Int, intCount: Int): Event = ev.copy(
+            userRsvpStatus = status,
+            isGoing = status == "going",
+            isInterested = status == "interested",
+            goingCount = att.coerceAtLeast(0),
+            interestedCount = intCount.coerceAtLeast(0)
+        )
+
+        fun applyRsvpToPost(p: Post, status: String, att: Int, intCount: Int): Post {
+            var resPost = p
+            if (resPost.event != null && resPost.event.id == eventId) {
+                resPost = resPost.copy(event = applyRsvpToEvent(resPost.event, status, att, intCount))
+            }
+            val sharedEv = resPost.sharedPost?.event
+            if (sharedEv != null && sharedEv.id == eventId) {
+                resPost = resPost.copy(
+                    sharedPost = resPost.sharedPost?.copy(
+                        event = applyRsvpToEvent(sharedEv, status, att, intCount)
+                    )
+                )
+            }
+            return resPost
+        }
 
         _uiState.update { state ->
-            val updatedEvents = state.events.map { ev ->
-                if (ev.id == eventId) {
-                    ev.copy(
-                        userRsvpStatus = targetStatus,
-                        isGoing = isGoing,
-                        isInterested = isInterested,
-                        goingCount = nextAtt,
-                        interestedCount = nextInt
-                    )
-                } else ev
-            }
-            val updatedPosts = state.posts.map { p ->
-                if (p.event != null && p.event.id == eventId) {
-                    val updatedEv = p.event.copy(
-                        userRsvpStatus = targetStatus,
-                        isGoing = isGoing,
-                        isInterested = isInterested,
-                        goingCount = nextAtt,
-                        interestedCount = nextInt
-                    )
-                    p.copy(event = updatedEv)
-                } else p
-            }
-            state.copy(events = updatedEvents, posts = updatedPosts)
+            state.copy(
+                events = state.events.map { ev ->
+                    if (ev.id == eventId) applyRsvpToEvent(ev, targetStatus, nextAtt, nextInt) else ev
+                },
+                posts = state.posts.map { p -> applyRsvpToPost(p, targetStatus, nextAtt, nextInt) },
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p -> applyRsvpToPost(p, targetStatus, nextAtt, nextInt) }
+                },
+                hashtagPosts = state.hashtagPosts.map { p -> applyRsvpToPost(p, targetStatus, nextAtt, nextInt) },
+                savedPosts = state.savedPosts.map { p -> applyRsvpToPost(p, targetStatus, nextAtt, nextInt) }
+            )
         }
 
         viewModelScope.launch {
@@ -3592,61 +3994,42 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 prevStatus = actualPrevStatus
             )
             if (res.success) {
+                val finalStatus = res.myStatus ?: targetStatus
+                val finalGoing = res.attendingCount ?: nextAtt
+                val finalInterested = res.interestedCount ?: nextInt
                 _uiState.update { state ->
-                    val finalStatus = res.myStatus ?: targetStatus
-                    val updatedEvents = state.events.map { ev ->
-                        if (ev.id == eventId) {
-                            ev.copy(
-                                userRsvpStatus = finalStatus,
-                                isGoing = finalStatus == "going",
-                                isInterested = finalStatus == "interested",
-                                goingCount = res.attendingCount ?: ev.goingCount,
-                                interestedCount = res.interestedCount ?: ev.interestedCount
-                            )
-                        } else ev
-                    }
-                    val updatedPosts = state.posts.map { p ->
-                        if (p.event != null && p.event.id == eventId) {
-                            val updatedEv = p.event.copy(
-                                userRsvpStatus = finalStatus,
-                                isGoing = finalStatus == "going",
-                                isInterested = finalStatus == "interested",
-                                goingCount = res.attendingCount ?: p.event.goingCount,
-                                interestedCount = res.interestedCount ?: p.event.interestedCount
-                            )
-                            p.copy(event = updatedEv)
-                        } else p
-                    }
-                    state.copy(events = updatedEvents, posts = updatedPosts)
+                    state.copy(
+                        events = state.events.map { ev ->
+                            if (ev.id == eventId) applyRsvpToEvent(ev, finalStatus, finalGoing, finalInterested) else ev
+                        },
+                        posts = state.posts.map { p -> applyRsvpToPost(p, finalStatus, finalGoing, finalInterested) },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p -> applyRsvpToPost(p, finalStatus, finalGoing, finalInterested) }
+                        },
+                        hashtagPosts = state.hashtagPosts.map { p -> applyRsvpToPost(p, finalStatus, finalGoing, finalInterested) },
+                        savedPosts = state.savedPosts.map { p -> applyRsvpToPost(p, finalStatus, finalGoing, finalInterested) }
+                    )
                 }
-                FeedDiskCache.markAllEventsDirty()
+                FeedDiskCache.recordEventRsvp(
+                    eventId = eventId,
+                    userRsvpStatus = finalStatus,
+                    goingCount = finalGoing,
+                    interestedCount = finalInterested
+                )
             } else {
                 // Rollback to previous state
                 _uiState.update { state ->
-                    val updatedEvents = state.events.map { ev ->
-                        if (ev.id == eventId) {
-                            ev.copy(
-                                userRsvpStatus = actualPrevStatus,
-                                isGoing = actualPrevStatus == "going",
-                                isInterested = actualPrevStatus == "interested",
-                                goingCount = prevAtt,
-                                interestedCount = prevInt
-                            )
-                        } else ev
-                    }
-                    val updatedPosts = state.posts.map { p ->
-                        if (p.event != null && p.event.id == eventId) {
-                            val updatedEv = p.event.copy(
-                                userRsvpStatus = actualPrevStatus,
-                                isGoing = actualPrevStatus == "going",
-                                isInterested = actualPrevStatus == "interested",
-                                goingCount = prevAtt,
-                                interestedCount = prevInt
-                            )
-                            p.copy(event = updatedEv)
-                        } else p
-                    }
-                    state.copy(events = updatedEvents, posts = updatedPosts)
+                    state.copy(
+                        events = state.events.map { ev ->
+                            if (ev.id == eventId) applyRsvpToEvent(ev, actualPrevStatus, prevAtt, prevInt) else ev
+                        },
+                        posts = state.posts.map { p -> applyRsvpToPost(p, actualPrevStatus, prevAtt, prevInt) },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p -> applyRsvpToPost(p, actualPrevStatus, prevAtt, prevInt) }
+                        },
+                        hashtagPosts = state.hashtagPosts.map { p -> applyRsvpToPost(p, actualPrevStatus, prevAtt, prevInt) },
+                        savedPosts = state.savedPosts.map { p -> applyRsvpToPost(p, actualPrevStatus, prevAtt, prevInt) }
+                    )
                 }
             }
         }
@@ -5756,6 +6139,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openUserProfile(user: User, tab: String = "Posts") {
+        // Close any open discussion/comment modal immediately so profile navigation is never blocked behind it
+        if (_uiState.value.selectedPostForComments != null) {
+            _uiState.update { it.copy(selectedPostForComments = null) }
+        }
         if (_uiState.value.songs.isEmpty() || tab == "Music") {
             refreshLiveSongs()
         }
@@ -5764,7 +6151,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val currentState = _uiState.value
         if (currentState.currentScreen == Screen.PROFILE && currentState.selectedUserProfile?.id == user.id) {
-            _uiState.update { it.copy(selectedUserProfileTab = tab) }
+            _uiState.update { it.copy(selectedUserProfileTab = tab, selectedPostForComments = null) }
             return
         }
         val cachedPostsEntry = SmartNavigationCache.getProfilePosts(user.id)
@@ -5788,6 +6175,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 state.copy(
                     selectedUserProfile = resolvedUser,
                     selectedUserProfileTab = tab,
+                    selectedPostForComments = null,
                     currentScreen = Screen.PROFILE,
                     userProfilePosts = updatedMap,
                     users = (state.users.map { if (it.id == resolvedUser.id) resolvedUser else it } +
@@ -5810,6 +6198,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 val isFresh = cachedPostsEntry?.isFresh() == true
                 if (!isFresh) {
                     fetchUserProfilePosts(user.id, showLoadingIndicator = false)
+                } else {
+                    hydrateProfilePostReactionsIfNeeded(user.id, cachedPosts.orEmpty(), activeViewerIdOrNull())
                 }
                 val followData = UserApiService.fetchUserFollowData(user.id)
                 if (followData != null) {
@@ -5817,8 +6207,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             },
             onFetchData = { reportProgress ->
-                val posts = PostsApiService.fetchUserPosts(user.id)
-                val enriched = enrichPostsWithAuthors(posts, _uiState.value.users)
+                val viewerId = activeViewerIdOrNull()
+                val posts = PostsApiService.fetchUserPosts(user.id, viewerId = viewerId)
+                val enriched = mergeKnownFeedReactionsIntoProfilePosts(
+                    enrichPostsWithAuthors(posts, _uiState.value.users)
+                )
                 reportProgress(0.65f)
                 val followData = UserApiService.fetchUserFollowData(user.id)
                 val currentUid = _uiState.value.currentUser.id
@@ -5834,6 +6227,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             },
             onCommit = { (finalUser, enriched) ->
                 commitProfile(finalUser, enriched)
+                hydrateProfilePostReactionsIfNeeded(finalUser.id, enriched, activeViewerIdOrNull())
             },
             onUnavailableOrError = {
                 commitProfile(user, cachedPosts)
@@ -5867,6 +6261,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openUserProfileById(userId: Long, tab: String = "Posts", fallbackUser: User? = null) {
+        if (_uiState.value.selectedPostForComments != null) {
+            _uiState.update { it.copy(selectedPostForComments = null) }
+        }
         val cachedUser = SmartNavigationCache.getProfile(userId)?.data
             ?: _uiState.value.users.find { it.id == userId }
         if (cachedUser != null) {
@@ -5900,8 +6297,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     ?: fallbackUser?.takeIf { it.id == userId }
                     ?: return@navigate null
                 reportProgress(0.45f)
-                val posts = PostsApiService.fetchUserPosts(userId)
-                val enriched = enrichPostsWithAuthors(posts, _uiState.value.users + liveUser)
+                val viewerId = activeViewerIdOrNull()
+                val posts = PostsApiService.fetchUserPosts(userId, viewerId = viewerId)
+                val enriched = mergeKnownFeedReactionsIntoProfilePosts(
+                    enrichPostsWithAuthors(posts, _uiState.value.users + liveUser)
+                )
                 reportProgress(0.80f)
                 val followData = UserApiService.fetchUserFollowData(userId)
                 val currentUid = _uiState.value.currentUser.id
@@ -5931,6 +6331,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         isReturningBack = false
                     )
                 }
+                hydrateProfilePostReactionsIfNeeded(finalUser.id, flagged, activeViewerIdOrNull())
             }
         )
     }
@@ -8753,6 +9154,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openMentionedUserProfile(rawUsername: String, explicitUserId: Long? = null) {
+        // Dismiss any active discussions dialog immediately so profile opens cleanly on tap
+        if (_uiState.value.selectedPostForComments != null) {
+            _uiState.update { it.copy(selectedPostForComments = null) }
+        }
         val known = getAllKnownUsers()
         if (explicitUserId != null && explicitUserId > 0L) {
             val matched = known.firstOrNull { it.id == explicitUserId }

@@ -340,12 +340,13 @@ object FeatheredMediaCache {
                 return
             }
 
-            // Product cards (supports 1..5 grid images cleanly)
+            // Product cards (1..3, 3+1 for 4, or 5 visible tiles)
             target.product?.let { prod ->
                 val prodUrls = prod.images.filter { isSafeImageUrl(it) }.ifEmpty {
                     listOfNotNull(prod.imageUrl.takeIf { isSafeImageUrl(it) })
                 }
-                prodUrls.take(5).forEach { cover ->
+                val visibleProdCount = if (prodUrls.size == 4) 3 else 5
+                prodUrls.take(visibleProdCount).forEach { cover ->
                     prefetchSmartImageForTier(appCtx, cover, null, tier)
                 }
             }
@@ -362,13 +363,14 @@ object FeatheredMediaCache {
                 prefetchSmartImageForTier(appCtx, cover, null, tier)
             }
 
-            // Regular photo or multi-photo grid (only the 5 visible tiles — tiles 6+ in "+X" stay 0 KB until tapped!)
+            // Regular photo or multi-photo grid (only visible tiles — hidden "+1"/"+" tiles stay 0 KB until tapped!)
             val urls = when {
                 target.mediaUrls.isNotEmpty() -> target.mediaUrls
                 !target.mediaUrl.isNullOrBlank() -> listOf(target.mediaUrl)
                 else -> emptyList()
             }
-            urls.take(5).forEachIndexed { idx, rawUrl ->
+            val visibleTileCount = if (urls.size == 4) 3 else 5
+            urls.take(visibleTileCount).forEachIndexed { idx, rawUrl ->
                 if (!isSafeImageUrl(rawUrl)) return@forEachIndexed
                 val meta = target.mediaMeta.getOrNull(idx)
                 val thumbCandidate = listOfNotNull(meta?.thumb, meta?.thumbnailUrl)

@@ -278,6 +278,7 @@ fun EventsScreen(
             .background(AppColors.bgScreen)
             .testTag("events_screen")
     ) {
+        ProvideScrollGestureGuard(listState) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(bottom = 96.dp),
@@ -703,6 +704,7 @@ fun EventsScreen(
                 }
             }
         }
+        }
 
         // Zero-Jolt Floating "New events" Pill matching FeedScreen
         AnimatedVisibility(
@@ -807,7 +809,36 @@ fun EventsScreen(
                         onAddReply?.invoke(livePost.id, parentId, replyText)
                     }
                 },
-                onLikeComment = { _ -> },
+                onLikeComment = { _ ->
+                    if (isGuest) {
+                        activeDiscussionPost = null
+                        onRequestAuth()
+                    }
+                },
+                onLikePost = {
+                    if (isGuest) {
+                        activeDiscussionPost = null
+                        onRequestAuth()
+                    } else {
+                        onLikePost?.invoke(livePost.id)
+                    }
+                },
+                onReactPost = { reactionType ->
+                    if (isGuest) {
+                        activeDiscussionPost = null
+                        onRequestAuth()
+                    } else {
+                        onReactPost?.invoke(livePost.id, reactionType)
+                    }
+                },
+                onSharePostWithDestination = { dest ->
+                    if (isGuest) {
+                        activeDiscussionPost = null
+                        onRequestAuth()
+                    } else {
+                        onShareEvent?.invoke(livePost, dest) ?: onSharePost?.invoke(livePost.id)
+                    }
+                },
                 onProfileClick = { user ->
                     activeDiscussionPost = null
                     onProfileClick?.invoke(user.id)
@@ -926,7 +957,7 @@ fun EventFeedItemCard(
                     imageUrl = if (allowAvatarDownload) realOrganizerAvatar else "",
                     size = 42.dp,
                     borderWidth = 1.dp,
-                    modifier = Modifier.clickable { onProfileClick?.invoke(event.organizer.id) }
+                    modifier = Modifier.scrollSafeClickable(showIndication = false) { onProfileClick?.invoke(event.organizer.id) }
                 )
 
                 Spacer(modifier = Modifier.width(10.dp))
@@ -946,7 +977,7 @@ fun EventFeedItemCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .clickable { onProfileClick?.invoke(event.organizer.id) }
+                                .scrollSafeClickable(showIndication = false) { onProfileClick?.invoke(event.organizer.id) }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         VerifiedBadge(size = 21.dp)
@@ -1040,7 +1071,7 @@ fun EventFeedItemCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onDiscuss)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onDiscuss)
                     )
                     Text(
                         text = "•",
@@ -1057,7 +1088,7 @@ fun EventFeedItemCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onShare)
+                        modifier = Modifier.scrollSafeClickable(showIndication = false, onClick = onShare)
                     )
                 }
             }
@@ -1103,7 +1134,7 @@ fun EventFeedItemCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
                             .background(postActionPillBackground())
-                            .clickable(onClick = onShare)
+                            .scrollSafeClickable(onClick = onShare)
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("share_event_btn_${event.id}"),
                         verticalAlignment = Alignment.CenterVertically

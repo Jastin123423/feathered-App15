@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -31,9 +32,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import com.unera.social.R
 import com.unera.social.ui.components.GalleryViewerDialog
+import com.unera.social.ui.components.ProvideScrollGestureGuard
 import com.unera.social.ui.components.ReactionsSheetDialog
 import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.VerifiedBadge
+import com.unera.social.ui.components.scrollSafeClickable
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -425,7 +428,10 @@ fun SavedPostsPage(
             } else {
                 if (viewMode == "grid") {
                     // Grid View: 2 columns (adaptive on wide displays)
+                    val savedGridState = rememberLazyGridState()
+                    ProvideScrollGestureGuard(savedGridState) {
                     LazyVerticalGrid(
+                        state = savedGridState,
                         columns = GridCells.Fixed(2),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 40.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -476,8 +482,10 @@ fun SavedPostsPage(
                             }
                         }
                     }
+                    }
                 } else {
                     // Feed View: Exact 1:1 WebPostCard stream matching FeedScreen
+                    ProvideScrollGestureGuard(feedListState) {
                     LazyColumn(
                         state = feedListState,
                         contentPadding = PaddingValues(bottom = 40.dp),
@@ -565,6 +573,7 @@ fun SavedPostsPage(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1111,7 +1120,7 @@ private fun SavedGridItemCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(0.8f)
-            .clickable(onClick = onCardClick)
+            .scrollSafeClickable(onClick = onCardClick)
             .testTag("saved_grid_item_${item.id}")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1250,7 +1259,7 @@ private fun SavedGridItemCard(
                         )
                     )
                     .padding(horizontal = 8.dp, vertical = 8.dp)
-                    .clickable(onClick = onAuthorClick)
+                    .scrollSafeClickable(showIndication = false, onClick = onAuthorClick)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

@@ -417,7 +417,7 @@ fun InstagramVideoCard(
             ) {
                 // Avatar with authentic Story Ring
                 Box(
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.scrollSafeClickable(showIndication = false) {
                         if (userHasStory && onStoryClick != null) {
                             onStoryClick(authorId)
                         } else {
@@ -487,7 +487,7 @@ fun InstagramVideoCard(
                             color = AppColors.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { onProfileClick(authorId) }
+                            modifier = Modifier.scrollSafeClickable(showIndication = false) { onProfileClick(authorId) }
                         )
 
                         if (isVerified) {
@@ -630,23 +630,19 @@ fun InstagramVideoCard(
                 .fillMaxWidth()
                 .height(400.dp)
                 .background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = { triggerDoubleTapLike() },
-                        onTap = {
-                            if (isGloballyPlaying) {
-                                ActiveVideoPlaybackManager.stopPlayback(activePostId)
-                            } else {
-                                ActiveVideoPlaybackManager.requestPlayback(activePostId)
-                            }
-                            showPlayRipple = true
-                            coroutineScope.launch {
-                                delay(700)
-                                showPlayRipple = false
-                            }
+                .scrollSafeTapGestures(
+                    activePostId,
+                    isGloballyPlaying,
+                    enabled = isGloballyPlaying,
+                    onTap = {
+                        ActiveVideoPlaybackManager.stopPlayback(activePostId)
+                        showPlayRipple = true
+                        coroutineScope.launch {
+                            delay(700)
+                            showPlayRipple = false
                         }
-                    )
-                },
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             // 1. Video Poster Image (image-only; 0 KB video downloaded until tapped)
@@ -701,7 +697,7 @@ fun InstagramVideoCard(
                         if (isHdEnabled) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.25f),
                         RoundedCornerShape(6.dp)
                     )
-                    .clickable {
+                    .scrollSafeClickable(showIndication = false) {
                         isHdEnabled = !isHdEnabled
                         Toast.makeText(
                             context,
@@ -721,22 +717,45 @@ fun InstagramVideoCard(
                 )
             }
 
-            // Central Play/Pause Ripple Indicator
+            // Central Play/Pause Control (only an intentional tap on the Play control starts playback)
             if (showPlayRipple || !isPlaying) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        .scrollSafeClickable(
+                            onClickLabel = if (isPlaying) "Pause video" else "Play video",
+                            showIndication = false
+                        ) {
+                            if (isGloballyPlaying) {
+                                ActiveVideoPlaybackManager.stopPlayback(activePostId)
+                            } else {
+                                ActiveVideoPlaybackManager.requestPlayback(activePostId)
+                            }
+                            showPlayRipple = true
+                            coroutineScope.launch {
+                                delay(700)
+                                showPlayRipple = false
+                            }
+                        }
+                        .testTag("reel_play_control_$activePostId"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.size(30.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                 }
             }
 
@@ -1026,33 +1045,34 @@ fun InstagramVideoCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .pointerInput(activePostId, showReactionDock) {
-                            detectTapGestures(
-                                onLongPress = {
-                                    if (!isGuest) showReactionDock = true
-                                },
-                                onTap = {
-                                    if (isGuest) {
-                                        onRequestAuth?.invoke()
-                                        return@detectTapGestures
-                                    }
-                                    if (showReactionDock) {
-                                        showReactionDock = false
+                        .scrollSafeTapGestures(
+                            activePostId,
+                            showReactionDock,
+                            isGuest,
+                            onLongPress = {
+                                if (!isGuest) showReactionDock = true
+                            },
+                            onTap = {
+                                if (isGuest) {
+                                    onRequestAuth?.invoke()
+                                    return@scrollSafeTapGestures
+                                }
+                                if (showReactionDock) {
+                                    showReactionDock = false
+                                } else {
+                                    val isCurrentlyLiked = localReaction != null
+                                    if (isCurrentlyLiked) {
+                                        localReaction = null
+                                        localReactionCount = maxOf(0, localReactionCount - 1)
+                                        onReact?.invoke(activePost, "unlike")
                                     } else {
-                                        val isCurrentlyLiked = localReaction != null
-                                        if (isCurrentlyLiked) {
-                                            localReaction = null
-                                            localReactionCount = maxOf(0, localReactionCount - 1)
-                                            onReact?.invoke(activePost, "unlike")
-                                        } else {
-                                            localReaction = "like"
-                                            localReactionCount++
-                                            onReact?.invoke(activePost, "like")
-                                        }
+                                        localReaction = "like"
+                                        localReactionCount++
+                                        onReact?.invoke(activePost, "like")
                                     }
                                 }
-                            )
-                        }
+                            }
+                        )
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                         .testTag("like_reel_btn_$activePostId")
                 ) {
@@ -1099,10 +1119,10 @@ fun InstagramVideoCard(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable {
+                        .scrollSafeClickable {
                             if (isGuest) {
                                 onRequestAuth?.invoke()
-                                return@clickable
+                                return@scrollSafeClickable
                             }
                             if (onShareClick != null) onShareClick(activePost)
                             else showShareSheet = true
@@ -1231,7 +1251,10 @@ fun InstagramVideoCard(
                     }
                 }
 
-                ClickableText(
+                var captionLayoutResult by remember(annotatedString) {
+                    mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null)
+                }
+                Text(
                     text = annotatedString,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = InterFontFamily,
@@ -1239,12 +1262,17 @@ fun InstagramVideoCard(
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp
                     ),
-                    onClick = { offset ->
-                        annotatedString.getStringAnnotations(tag = "TAG", start = offset, end = offset)
-                            .firstOrNull()?.let { annotation ->
-                                onHashtagClick?.invoke(annotation.item)
-                            }
-                    }
+                    onTextLayout = { captionLayoutResult = it },
+                    modifier = Modifier.scrollSafeTapGestures(
+                        annotatedString,
+                        onTap = { pos ->
+                            val offset = captionLayoutResult?.getOffsetForPosition(pos) ?: return@scrollSafeTapGestures
+                            annotatedString.getStringAnnotations(tag = "TAG", start = offset, end = offset)
+                                .firstOrNull()?.let { annotation ->
+                                    onHashtagClick?.invoke(annotation.item)
+                                }
+                        }
+                    )
                 )
 
                 if (fullText.length > 110) {
@@ -1254,7 +1282,7 @@ fun InstagramVideoCard(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppColors.textSecondary,
-                        modifier = Modifier.clickable { isCaptionExpanded = !isCaptionExpanded }
+                        modifier = Modifier.scrollSafeClickable(showIndication = false) { isCaptionExpanded = !isCaptionExpanded }
                     )
                 }
             }
@@ -1267,7 +1295,7 @@ fun InstagramVideoCard(
                     fontSize = 12.5.sp,
                     color = AppColors.textSecondary,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.scrollSafeClickable(showIndication = false) {
                         if (isGuest) {
                             onRequestAuth?.invoke()
                         } else if (onOpenComments != null) onOpenComments(activePost)
@@ -1284,7 +1312,7 @@ fun InstagramVideoCard(
                     .clip(RoundedCornerShape(8.dp))
                     .background(AppColors.bgInput)
                     .border(1.dp, AppColors.border, RoundedCornerShape(8.dp))
-                    .clickable {
+                    .scrollSafeClickable {
                         if (isGuest) {
                             onRequestAuth?.invoke()
                         } else if (onOpenComments != null) onOpenComments(activePost)

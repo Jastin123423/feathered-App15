@@ -35,10 +35,12 @@ import com.unera.social.ui.components.FeatheredAvatar
 import com.unera.social.ui.components.FeatheredIcons
 import com.unera.social.ui.components.GalleryViewerDialog
 import com.unera.social.ui.components.LocalSocialTextActions
+import com.unera.social.ui.components.ProvideScrollGestureGuard
 import com.unera.social.ui.components.ReactionsSheetDialog
 import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.SocialRichText
 import com.unera.social.ui.components.VerifiedBadge
+import com.unera.social.ui.components.scrollSafeClickable
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
 
@@ -417,6 +419,7 @@ fun HashtagScreen(
             }
 
             else -> {
+                ProvideScrollGestureGuard(listState) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -562,7 +565,7 @@ fun HashtagScreen(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = InterFontFamily,
                                                 modifier = Modifier
-                                                    .clickable { activeSection = "discussions" }
+                                                    .scrollSafeClickable(showIndication = false) { activeSection = "discussions" }
                                                     .padding(4.dp)
                                             )
                                         }
@@ -595,6 +598,7 @@ fun HashtagScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -723,7 +727,7 @@ private fun HashtagDiscussionCard(
         color = AppColors.bgCard,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpenDiscussion() }
+            .scrollSafeClickable { onOpenDiscussion() }
             .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         Column(
@@ -743,7 +747,7 @@ private fun HashtagDiscussionCard(
                     imageUrl = item.comment.author.profileImageUrl,
                     size = 34.dp,
                     username = item.comment.author.username,
-                    modifier = Modifier.clickable { onProfileClick(item.comment.author.id) }
+                    modifier = Modifier.scrollSafeClickable(showIndication = false) { onProfileClick(item.comment.author.id) }
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Row(

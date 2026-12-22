@@ -54,12 +54,12 @@ data class MediaItem(
  *
  * Implements:
  * - Single image: edge-to-edge container with natural aspect ratio support on #050B18
- * - 2 images: 2-column grid, 320dp height, 2dp gap
+ * - 2 images: 2-column grid, 320dp height, 4dp gap
  * - 3 images: 2 columns, left tall 420dp image and right 2 stacked 420dp images
- * - 4 images: 2x2 grid, 260dp row heights, 2dp gap
+ * - 4 images (3+1): uses the 3-image layout with a "+1" overlay on the 3rd image
  * - 5+ images (Grid 5):
- *     * Top row: 2 images, 250dp height, 2dp gap
- *     * Bottom row: 3 images, 170dp height, 2dp gap
+ *     * Top row: 2 images, 250dp height, 4dp gap
+ *     * Bottom row: 3 images, 170dp height, 4dp gap
  *     * 5th image (index 4) displays "+X" overlay if total > 5 (e.g. 10 images shows "+5")
  * - Built-in image preview modal (Lightbox) with:
  *     * Black 92% semi-transparent backdrop
@@ -76,7 +76,7 @@ fun MediaGrid(
     onOpen: ((String) -> Unit)? = null,
     onImageClick: ((Int) -> Unit)? = null,
     maxHeight: Dp = 580.dp,
-    gap: Dp = 2.dp,
+    gap: Dp = 4.dp,
     enableInternalPreview: Boolean = true,
     mediaTier: FeedMediaTier = FeedMediaTier.FEED
 ) {
@@ -123,7 +123,7 @@ fun MediaGrid(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clipToBounds()
-                        .clickable { handleClick(fullUrl, 0) }
+                        .scrollSafeClickable(showIndication = false) { handleClick(fullUrl, 0) }
                         .testTag("media_grid_item_0")
                 ) {
                     val rawRatio = naturalRatio
@@ -198,8 +198,10 @@ fun MediaGrid(
                 }
             }
 
-            3 -> {
-                // Three images layout: left tall tile (420dp), right stacked 2 tiles (420dp)
+            3, 4 -> {
+                // 3 images: left tall tile (420dp), right stacked 2 tiles (420dp)
+                // 4 images (3+1): 3-image layout with "+1" overlay on the 3rd tile
+                val extra = (media.size - 3).coerceAtLeast(0)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -219,7 +221,7 @@ fun MediaGrid(
                         onClick = { handleClick(media[0].full ?: media[0].feed ?: media[0].url, 0) }
                     )
 
-                    // Right column (2 stacked squares)
+                    // Right column (2 stacked squares; 3rd tile shows "+1" when 4 images)
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -238,72 +240,12 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[2],
                             index = 2,
+                            extraCount = extra,
                             mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
                             onClick = { handleClick(media[2].full ?: media[2].feed ?: media[2].url, 2) }
-                        )
-                    }
-                }
-            }
-
-            4 -> {
-                // Four images layout: 2x2 square grid, height 260dp per row
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clipToBounds()
-                        .background(Color.Black),
-                    verticalArrangement = Arrangement.spacedBy(gap)
-                ) {
-                    // Row 1: items 0 & 1
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(gap)
-                    ) {
-                        MediaGridTile(
-                            item = media[0],
-                            index = 0,
-                            mediaTier = mediaTier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(260.dp),
-                            onClick = { handleClick(media[0].full ?: media[0].feed ?: media[0].url, 0) }
-                        )
-                        MediaGridTile(
-                            item = media[1],
-                            index = 1,
-                            mediaTier = mediaTier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(260.dp),
-                            onClick = { handleClick(media[1].full ?: media[1].feed ?: media[1].url, 1) }
-                        )
-                    }
-
-                    // Row 2: items 2 & 3
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(gap)
-                    ) {
-                        MediaGridTile(
-                            item = media[2],
-                            index = 2,
-                            mediaTier = mediaTier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(260.dp),
-                            onClick = { handleClick(media[2].full ?: media[2].feed ?: media[2].url, 2) }
-                        )
-                        MediaGridTile(
-                            item = media[3],
-                            index = 3,
-                            mediaTier = mediaTier,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(260.dp),
-                            onClick = { handleClick(media[3].full ?: media[3].feed ?: media[3].url, 3) }
                         )
                     }
                 }
@@ -408,7 +350,7 @@ fun MediaGrid(
     onOpen: ((String) -> Unit)? = null,
     onImageClick: ((Int) -> Unit)? = null,
     maxHeight: Dp = 580.dp,
-    gap: Dp = 2.dp,
+    gap: Dp = 4.dp,
     enableInternalPreview: Boolean = true,
     mediaTier: FeedMediaTier = FeedMediaTier.FEED
 ) {
@@ -452,7 +394,7 @@ fun MediaGridTile(
         modifier = modifier
             .clipToBounds()
             .background(AppColors.bgCardElevated)
-            .clickable(onClick = onClick)
+            .scrollSafeClickable(showIndication = false, onClick = onClick)
             .testTag("media_grid_item_$index")
     ) {
         SeamlessImage(

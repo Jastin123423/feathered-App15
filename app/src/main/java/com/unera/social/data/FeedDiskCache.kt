@@ -63,8 +63,16 @@ object FeedDiskCache {
         val likesCount: Int? = null,
         val isLiked: Boolean? = null,
         val userReaction: String? = null,
+        val hasReactionOverride: Boolean = false,
         val commentsCount: Int? = null,
         val sharesCount: Int? = null,
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    data class LocalEventRsvp(
+        val userRsvpStatus: String,
+        val goingCount: Int,
+        val interestedCount: Int,
         val updatedAtMs: Long = System.currentTimeMillis()
     )
 
@@ -73,10 +81,14 @@ object FeedDiskCache {
     private val metaMemoryCache = ConcurrentHashMap<String, CachedStreamMeta>()
     private val deletedPostIds = ConcurrentHashMap.newKeySet<Long>()
     private val localEdits = ConcurrentHashMap<Long, LocalPostEdit>()
+    private val localEventRsvps = ConcurrentHashMap<Long, LocalEventRsvp>()
 
     fun feedKey(userId: Long): String = "feeds_u$userId"
     fun guestPostsKey(): String = "posts_guest"
-    fun userPostsKey(userId: Long): String = "user_posts_$userId"
+    fun userPostsKey(userId: Long, viewerId: Long? = null): String {
+        val v = viewerId?.takeIf { it > 0L } ?: 0L
+        return "user_posts_${userId}_v$v"
+    }
     fun eventsKey(userId: Long?): String = if (userId != null && userId > 0L) "events_u$userId" else "events_guest"
     fun storiesKey(viewerId: Long): String = if (viewerId > 0L) "stories_u$viewerId" else "stories_guest"
     fun productsKey(): String = "products_live"
@@ -344,6 +356,24 @@ object FeedDiskCache {
         markDirty(productsKey())
     }
 
+    fun markAllUserPostsDirty(profileUserId: Long? = null) {
+        val prefix = if (profileUserId != null && profileUserId > 0L) "user_posts_${profileUserId}_" else "user_posts_"
+        metaMemoryCache.keys.toList().forEach { key ->
+            if (key.startsWith(prefix)) {
+                markDirty(key)
+            }
+        }
+        val dir = ensureDir() ?: return
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(META_SUFFIX)) {
+                val key = file.name.removeSuffix(META_SUFFIX)
+                if (key.startsWith(prefix)) {
+                    markDirty(key)
+                }
+            }
+        }
+    }
+
     /**
      * Records a deleted post ID permanently so it immediately disappears from all
      * cached streams (RAM + disk) and never flickers back on cold start.
@@ -373,6 +403,7 @@ object FeedDiskCache {
             likesCount = updated.likesCount,
             isLiked = updated.isLiked,
             userReaction = updated.myReaction,
+            hasReactionOverride = true,
             commentsCount = updated.commentsCount,
             sharesCount = updated.sharesCount,
             updatedAtMs = System.currentTimeMillis()
@@ -388,6 +419,135 @@ object FeedDiskCache {
     }
 
     /**
+     * Records a verified reaction update without overwriting post text/media, preserving explicit unlikes.
+     */
+    fun recordPostReaction(
+        postId: Long,
+        myReaction: String?,
+        likesCount: Int,
+        commentsCount: Int? = null,
+        sharesCount: Int? = null
+    ) {
+        if (postId <= 0L) return
+        val existing = localEdits[postId]
+        localEdits[postId] = LocalPostEdit(
+            content = existing?.content,
+            mediaUrls = existing?.mediaUrls,
+            likesCount = likesCount,
+            isLiked = myReaction != null,
+            userReaction = myReaction,
+            hasReactionOverride = true,
+            commentsCount = commentsCount ?: existing?.commentsCount,
+            sharesCount = sharesCount ?: existing?.sharesCount,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        parsedMemoryCache.keys.toList().forEach { key ->
+            parsedMemoryCache[key]?.let { list ->
+                if (list.any { it.id == postId }) {
+                    parsedMemoryCache[key] = list.map { p ->
+                        if (p.id == postId) {
+                            p.copy(
+                                isLiked = myReaction != null,
+                                myReaction = myReaction,
+                                likesCount = likesCount,
+                                commentsCount = commentsCount ?: p.commentsCount,
+                                sharesCount = sharesCount ?: p.sharesCount
+                            )
+                        } else p
+                    }
+                }
+            }
+        }
+        persistOverridesAsync()
+    }
+
+    /**
+     * Records a verified Event RSVP (Going / Interested / Removed) so both EventsScreen and FeedScreen
+     * immediately stay in sync across RAM caches, disk caches, and 304 responses.
+     */
+    fun recordEventRsvp(
+        eventId: Long,
+        userRsvpStatus: String,
+        goingCount: Int,
+        interestedCount: Int
+    ) {
+        if (eventId <= 0L) return
+        val normalized = when (userRsvpStatus.lowercase().trim()) {
+            "going", "attending" -> "going"
+            "interested" -> "interested"
+            else -> ""
+        }
+        localEventRsvps[eventId] = LocalEventRsvp(
+            userRsvpStatus = normalized,
+            goingCount = goingCount.coerceAtLeast(0),
+            interestedCount = interestedCount.coerceAtLeast(0),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        parsedMemoryCache.keys.toList().forEach { key ->
+            parsedMemoryCache[key]?.let { list ->
+                if (list.any { it.event?.id == eventId || it.sharedPost?.event?.id == eventId }) {
+                    parsedMemoryCache[key] = list.map { post -> applyEventOverrideToPost(post) }
+                }
+            }
+        }
+        markAllEventsDirty()
+        markAllFeedsDirty()
+    }
+
+    fun applyEventOverrides(events: List<com.unera.social.model.Event>): List<com.unera.social.model.Event> {
+        if (events.isEmpty() || localEventRsvps.isEmpty()) return events
+        val now = System.currentTimeMillis()
+        return events.map { ev ->
+            val ov = localEventRsvps[ev.id]
+            if (ov != null && (now - ov.updatedAtMs) < 15L * 60L * 1000L) {
+                ev.copy(
+                    userRsvpStatus = ov.userRsvpStatus,
+                    isGoing = ov.userRsvpStatus == "going",
+                    isInterested = ov.userRsvpStatus == "interested",
+                    goingCount = ov.goingCount,
+                    interestedCount = ov.interestedCount
+                )
+            } else ev
+        }
+    }
+
+    private fun applyEventOverrideToPost(post: Post, now: Long = System.currentTimeMillis()): Post {
+        if (localEventRsvps.isEmpty()) return post
+        var result = post
+        post.event?.let { ev ->
+            val ov = localEventRsvps[ev.id]
+            if (ov != null && (now - ov.updatedAtMs) < 15L * 60L * 1000L) {
+                result = result.copy(
+                    event = ev.copy(
+                        userRsvpStatus = ov.userRsvpStatus,
+                        isGoing = ov.userRsvpStatus == "going",
+                        isInterested = ov.userRsvpStatus == "interested",
+                        goingCount = ov.goingCount,
+                        interestedCount = ov.interestedCount
+                    )
+                )
+            }
+        }
+        post.sharedPost?.event?.let { sharedEv ->
+            val ov = localEventRsvps[sharedEv.id]
+            if (ov != null && (now - ov.updatedAtMs) < 15L * 60L * 1000L) {
+                result = result.copy(
+                    sharedPost = result.sharedPost?.copy(
+                        event = sharedEv.copy(
+                            userRsvpStatus = ov.userRsvpStatus,
+                            isGoing = ov.userRsvpStatus == "going",
+                            isInterested = ov.userRsvpStatus == "interested",
+                            goingCount = ov.goingCount,
+                            interestedCount = ov.interestedCount
+                        )
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    /**
      * Prepends a newly created post into the active feed cache and marks feed dirty for next sync.
      */
     fun recordPostCreated(post: Post, activeUserId: Long) {
@@ -395,7 +555,7 @@ object FeedDiskCache {
         deletedPostIds.remove(post.id)
         val keys = listOfNotNull(
             if (activeUserId > 0L) feedKey(activeUserId) else guestPostsKey(),
-            if (activeUserId > 0L) userPostsKey(activeUserId) else null
+            if (activeUserId > 0L) userPostsKey(activeUserId, activeUserId) else null
         )
         keys.forEach { key ->
             parsedMemoryCache[key]?.let { existing ->
@@ -404,6 +564,9 @@ object FeedDiskCache {
                 }
             }
             markDirty(key)
+        }
+        if (activeUserId > 0L) {
+            markAllUserPostsDirty(activeUserId)
         }
     }
 
@@ -418,20 +581,21 @@ object FeedDiskCache {
             if (deletedPostIds.contains(post.id)) return@mapNotNull null
             val edit = localEdits[post.id]
             // Only apply local edit patches that are recent (< 15 min) so future server updates win cleanly
-            if (edit != null && (now - edit.updatedAtMs) < 15L * 60L * 1000L) {
+            val postWithEdit = if (edit != null && (now - edit.updatedAtMs) < 15L * 60L * 1000L) {
                 post.copy(
                     content = edit.content ?: post.content,
                     mediaUrls = edit.mediaUrls ?: post.mediaUrls,
                     mediaUrl = edit.mediaUrls?.firstOrNull() ?: post.mediaUrl,
                     likesCount = edit.likesCount ?: post.likesCount,
                     isLiked = edit.isLiked ?: post.isLiked,
-                    myReaction = edit.userReaction ?: post.myReaction,
+                    myReaction = if (edit.hasReactionOverride) edit.userReaction else (edit.userReaction ?: post.myReaction),
                     commentsCount = edit.commentsCount ?: post.commentsCount,
                     sharesCount = edit.sharesCount ?: post.sharesCount
                 )
             } else {
                 post
             }
+            applyEventOverrideToPost(postWithEdit, now)
         }
     }
 
@@ -455,7 +619,13 @@ object FeedDiskCache {
                         edit.content?.let { put("content", it) }
                         edit.likesCount?.let { put("likesCount", it) }
                         edit.isLiked?.let { put("isLiked", it) }
-                        edit.userReaction?.let { put("userReaction", it) }
+                        if (edit.hasReactionOverride) {
+                            put("hasReactionOverride", true)
+                            if (edit.userReaction != null) put("userReaction", edit.userReaction)
+                            else put("userReaction", JSONObject.NULL)
+                        } else {
+                            edit.userReaction?.let { put("userReaction", it) }
+                        }
                         edit.commentsCount?.let { put("commentsCount", it) }
                         edit.sharesCount?.let { put("sharesCount", it) }
                         put("updatedAtMs", edit.updatedAtMs)
@@ -495,11 +665,16 @@ object FeedDiskCache {
                     val eo = editsObj.optJSONObject(k) ?: continue
                     val updatedAt = eo.optLong("updatedAtMs", 0L)
                     if ((now - updatedAt) < 30L * 60L * 1000L) {
+                        val hasReactOv = eo.optBoolean("hasReactionOverride", false)
+                        val parsedReact = if (eo.has("userReaction") && !eo.isNull("userReaction")) {
+                            eo.optString("userReaction").takeIf { it.isNotBlank() && it != "null" }
+                        } else null
                         localEdits[id] = LocalPostEdit(
-                            content = if (eo.has("content")) eo.optString("content") else null,
+                            content = if (eo.has("content") && !eo.isNull("content")) eo.optString("content") else null,
                             likesCount = if (eo.has("likesCount")) eo.optInt("likesCount") else null,
                             isLiked = if (eo.has("isLiked")) eo.optBoolean("isLiked") else null,
-                            userReaction = if (eo.has("userReaction")) eo.optString("userReaction") else null,
+                            userReaction = parsedReact,
+                            hasReactionOverride = hasReactOv,
                             commentsCount = if (eo.has("commentsCount")) eo.optInt("commentsCount") else null,
                             sharesCount = if (eo.has("sharesCount")) eo.optInt("sharesCount") else null,
                             updatedAtMs = updatedAt

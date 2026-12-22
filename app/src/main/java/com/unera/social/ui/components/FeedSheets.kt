@@ -804,16 +804,17 @@ fun GalleryViewerDialog(
 fun ReactionsSheetDialog(
     post: Post,
     allUsers: List<User>,
+    viewerId: Long = com.unera.social.data.UserSessionManager.getCurrentUser()?.id ?: 0L,
     onDismiss: () -> Unit,
     onUserClick: (User) -> Unit
 ) {
     var liveReactions by remember(post.id) { mutableStateOf(post.reactions) }
     var selectedTab by remember { mutableStateOf("all") }
 
-    LaunchedEffect(post.id) {
-        val (fetched, _) = FeedInteractionApiService.fetchReactions(post, 0L)
-        if (fetched.isNotEmpty()) {
-            liveReactions = fetched
+    LaunchedEffect(post.id, viewerId) {
+        val result = FeedInteractionApiService.fetchReactionsDetailed(post, viewerId)
+        if (result.success) {
+            liveReactions = result.reactions
         }
     }
 
@@ -1352,6 +1353,7 @@ fun DiscussionsSheetDialog(
     onLikePost: (() -> Unit)? = null,
     onReactPost: ((String) -> Unit)? = null,
     onSharePost: (() -> Unit)? = null,
+    onSharePostWithDestination: ((String) -> Unit)? = null,
     onSavePost: (() -> Unit)? = null,
     onOpenGallery: ((List<String>, Int) -> Unit)? = null,
     onOpenProduct: ((Product) -> Unit)? = null,
@@ -1361,9 +1363,13 @@ fun DiscussionsSheetDialog(
     isFollowing: Boolean = false,
     onFollowToggle: (() -> Unit)? = null,
     allUsers: List<User> = emptyList(),
-    postTarget: NotificationPostTarget? = null
+    postTarget: NotificationPostTarget? = null,
+    onSyncCommentLike: ((commentId: Long, isLiked: Boolean, likesCount: Int, reactionType: String?) -> Unit)? = null,
+    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val dialogContext = LocalContext.current
+    val parentSocialActions = LocalSocialTextActions.current
     val resolvedAuthor = remember(post.author, allUsers, currentUser) {
         val uId = if (post.userId > 0L) post.userId else post.author.id
         val matched = allUsers.find { it.id == uId }
@@ -1389,11 +1395,14 @@ fun DiscussionsSheetDialog(
         localIsFollowing = isFollowing || post.author.isFollowing
     }
     var newCommentText by remember { mutableStateOf("") }
+    var commentSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(0)) }
+    var selectedMentionMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var replyingToComment by remember { mutableStateOf<Comment?>(null) }
     var replyingToAuthor by remember { mutableStateOf<String?>(null) }
     var expandedCommentIds by remember { mutableStateOf(setOf<Long>()) }
     var showEmojiPicker by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
     var selectedCommentForActions by remember { mutableStateOf<Comment?>(null) }
     var isActionLoading by remember { mutableStateOf(false) }
     var actionLoaderJob by remember { mutableStateOf<Job?>(null) }
@@ -1451,15 +1460,22 @@ fun DiscussionsSheetDialog(
     }
 
     LaunchedEffect(post.comments) {
-        if (post.comments.isNotEmpty()) {
-            val confirmed = post.comments.filter { it.id > 0 }
-            val pending = liveComments.filter { it.id < 0 }.filterNot { pend ->
-                confirmed.any { conf ->
-                    conf.author.id == pend.author.id && conf.text.trim() == pend.text.trim()
+        if (post.comments.isNotEmpty() && liveComments.isEmpty()) {
+            liveComments = FeedInteractionApiService.organizeCommentsIntoThreads(post.comments)
+        } else if (post.comments.isNotEmpty()) {
+            // Only merge brand-new confirmed comments from parent state without discarding live reply threads
+            val existingIds = liveComments.flatMap { c -> listOf(c.id) + c.replies.map { it.id } }.toSet()
+            val incoming = post.comments.filter { it.id > 0L && !existingIds.contains(it.id) }
+            if (incoming.isNotEmpty()) {
+                val pending = liveComments.filter { it.id < 0 }.filterNot { pend ->
+                    incoming.any { conf ->
+                        conf.author.id == pend.author.id && conf.text.trim() == pend.text.trim()
+                    }
                 }
-            }.distinctBy { "${it.author.id}_${it.text.trim()}" }
-            val allMerged = (confirmed + pending).distinctBy { it.id }
-            liveComments = FeedInteractionApiService.organizeCommentsIntoThreads(allMerged)
+                liveComments = FeedInteractionApiService.organizeCommentsIntoThreads(
+                    liveComments.filter { it.id > 0L } + incoming + pending
+                )
+            }
         }
     }
 
@@ -1578,6 +1594,18 @@ fun DiscussionsSheetDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        CompositionLocalProvider(
+            LocalSocialTextActions provides parentSocialActions.copy(
+                onMentionClick = { username, userId ->
+                    onDismiss()
+                    parentSocialActions.onMentionClick(username, userId)
+                },
+                onHashtagClick = { tag ->
+                    onDismiss()
+                    parentSocialActions.onHashtagClick(tag)
+                }
+            )
+        ) {
         CoordinatedDestinationReveal(
             destinationType = if (postTarget?.mode == NotificationPostMode.VIEW_POST_TOP) DestinationType.POST else DestinationType.COMMENTS,
             key = post.id
@@ -1675,6 +1703,7 @@ fun DiscussionsSheetDialog(
                 HorizontalDivider(color = AppColors.headerDivider, thickness = 1.dp)
 
                 // Scrollable content: Optional Notification Banner + Full Original Post Preview + List of comments
+                ProvideScrollGestureGuard(listState) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -1749,7 +1778,7 @@ fun DiscussionsSheetDialog(
                                     onReactPost?.invoke(type)
                                 },
                                 onComment = { /* already viewing discussion */ },
-                                onShare = { onSharePost?.invoke() },
+                                onShare = { showShareSheet = true },
                                 onSave = {
                                     postState = postState.copy(isSaved = !postState.isSaved)
                                     onSavePost?.invoke()
@@ -1822,6 +1851,73 @@ fun DiscussionsSheetDialog(
                                 post.story != null || post.postType == "story" -> "story"
                                 else -> "post"
                             }
+                            val updateCommentOrReply: (Long, (Comment) -> Comment) -> Unit = { targetId, transform ->
+                                liveComments = liveComments.map { p ->
+                                    when {
+                                        p.id == targetId -> transform(p)
+                                        p.replies.any { it.id == targetId } -> p.copy(
+                                            replies = p.replies.map { r -> if (r.id == targetId) transform(r) else r }
+                                        )
+                                        else -> p
+                                    }
+                                }
+                            }
+                            val performCommentOrReplyLike: (Comment, String?) -> Unit = { target, explicitReaction ->
+                                if (currentUser.id <= 0L) {
+                                    onLikeComment(target.id)
+                                } else if (target.id > 0L) {
+                                    val prevLiked = target.isLiked
+                                    val prevCount = target.likesCount
+                                    val prevReaction = target.myReaction
+                                    val newLiked = if (explicitReaction != null) true else !prevLiked
+                                    val newCount = when {
+                                        explicitReaction != null -> if (!prevLiked) prevCount + 1 else prevCount
+                                        newLiked -> prevCount + 1
+                                        else -> (prevCount - 1).coerceAtLeast(0)
+                                    }
+                                    val newReaction = if (newLiked) (explicitReaction ?: "like") else null
+                                    val shouldCallToggleApi = explicitReaction == null || !prevLiked
+
+                                    updateCommentOrReply(target.id) { c ->
+                                        c.copy(isLiked = newLiked, myReaction = newReaction, likesCount = newCount)
+                                    }
+                                    com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                        c.copy(isLiked = newLiked, myReaction = newReaction, likesCount = newCount)
+                                    }
+                                    onSyncCommentLike?.invoke(target.id, newLiked, newCount, newReaction)
+
+                                    if (shouldCallToggleApi) {
+                                        coroutineScope.launch {
+                                            val res = FeedInteractionApiService.likeCommentDetailed(
+                                                itemType = itemType,
+                                                commentId = target.id,
+                                                userId = currentUser.id
+                                            )
+                                            if (res.success) {
+                                                val finalLiked = res.isLiked ?: newLiked
+                                                val finalCount = res.likesCount ?: newCount
+                                                val finalReaction = if (finalLiked) (newReaction ?: "like") else null
+                                                updateCommentOrReply(target.id) { c ->
+                                                    c.copy(isLiked = finalLiked, myReaction = finalReaction, likesCount = finalCount)
+                                                }
+                                                com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                                    c.copy(isLiked = finalLiked, myReaction = finalReaction, likesCount = finalCount)
+                                                }
+                                                onSyncCommentLike?.invoke(target.id, finalLiked, finalCount, finalReaction)
+                                            } else {
+                                                // Roll back optimistic state on API error
+                                                updateCommentOrReply(target.id) { c ->
+                                                    c.copy(isLiked = prevLiked, myReaction = prevReaction, likesCount = prevCount)
+                                                }
+                                                com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                                    c.copy(isLiked = prevLiked, myReaction = prevReaction, likesCount = prevCount)
+                                                }
+                                                onSyncCommentLike?.invoke(target.id, prevLiked, prevCount, prevReaction)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                                 CommentItemRow(
                                     comment = comment,
@@ -1834,60 +1930,42 @@ fun DiscussionsSheetDialog(
                                             expandedCommentIds + comment.id
                                         }
                                     },
-                                    onLike = {
-                                        liveComments = liveComments.map { c ->
-                                            if (c.id == comment.id) {
-                                                val newLiked = !c.isLiked
-                                                val newCount = if (newLiked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
-                                                c.copy(isLiked = newLiked, myReaction = if (newLiked) "like" else null, likesCount = newCount)
-                                            } else c
-                                        }
-                                        coroutineScope.launch {
-                                            FeedInteractionApiService.likeComment(itemType, comment.id, currentUser.id)
-                                        }
-                                        onLikeComment(comment.id)
-                                    },
-                                    onReact = { reactionType ->
-                                        liveComments = liveComments.map { c ->
-                                            if (c.id == comment.id) {
-                                                val wasLiked = c.isLiked
-                                                val newCount = if (!wasLiked) c.likesCount + 1 else c.likesCount
-                                                c.copy(isLiked = true, myReaction = reactionType, likesCount = newCount)
-                                            } else c
-                                        }
-                                        coroutineScope.launch {
-                                            FeedInteractionApiService.likeComment(itemType, comment.id, currentUser.id)
-                                        }
-                                        onLikeComment(comment.id)
-                                    },
+                                    onLike = { performCommentOrReplyLike(comment, null) },
+                                    onReact = { reactionType -> performCommentOrReplyLike(comment, reactionType) },
                                     onReply = {
                                         runWithCommentActionLoader {
                                             replyingToComment = comment
                                             replyingToAuthor = comment.author.name
+                                            expandedCommentIds = expandedCommentIds + comment.id
                                             runCatching { commentInputFocusRequester.requestFocus() }
                                         }
                                     },
-                                    onLikeReply = { reply ->
-                                        liveComments = liveComments.map { p ->
-                                            if (p.id == comment.id) {
-                                                p.copy(replies = p.replies.map { r ->
-                                                    if (r.id == reply.id) {
-                                                        val newLiked = !r.isLiked
-                                                        val newCount = if (newLiked) r.likesCount + 1 else (r.likesCount - 1).coerceAtLeast(0)
-                                                        r.copy(isLiked = newLiked, likesCount = newCount)
-                                                    } else r
-                                                })
-                                            } else p
-                                        }
-                                        coroutineScope.launch {
-                                            FeedInteractionApiService.likeComment(itemType, reply.id, currentUser.id)
-                                        }
-                                        onLikeComment(reply.id)
-                                    },
-                                    onReplyToUser = { _, targetName ->
+                                    onLikeReply = { reply -> performCommentOrReplyLike(reply, null) },
+                                    onReactReply = { reply, reactionType -> performCommentOrReplyLike(reply, reactionType) },
+                                    onReplyToUser = { targetReply, targetName ->
                                         runWithCommentActionLoader {
                                             replyingToComment = comment
-                                            replyingToAuthor = targetName
+                                            val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
+                                            val resolvedUser = allUsers.find { it.id == targetUid }
+                                                ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
+                                            val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
+                                                ?: resolvedUser.name.ifBlank { targetReply.author.name }
+                                            replyingToAuthor = displayName
+                                            expandedCommentIds = expandedCommentIds + comment.id
+                                            val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
+                                                resolvedUser.copy(name = displayName)
+                                            )
+                                            if (mentionHandle.isNotBlank()) {
+                                                val prefix = "@$mentionHandle "
+                                                if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
+                                                    val updated = prefix + newCommentText.trimStart()
+                                                    newCommentText = updated
+                                                    commentSelection = androidx.compose.ui.text.TextRange(updated.length)
+                                                }
+                                                if (targetUid > 0L) {
+                                                    selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
+                                                }
+                                            }
                                             runCatching { commentInputFocusRequester.requestFocus() }
                                         }
                                     },
@@ -1896,7 +1974,13 @@ fun DiscussionsSheetDialog(
                                             selectedCommentForActions = comment
                                         }
                                     },
+                                    onMoreOptionsReply = { reply ->
+                                        runWithCommentActionLoader {
+                                            selectedCommentForActions = reply
+                                        }
+                                    },
                                     onUserClick = { onProfileClick?.invoke(comment.author) },
+                                    onUserClickReply = { replyAuthor -> onProfileClick?.invoke(replyAuthor) },
                                     allUsers = allUsers,
                                     currentUser = currentUser
                                 )
@@ -1907,6 +1991,7 @@ fun DiscussionsSheetDialog(
                     item {
                         Spacer(modifier = Modifier.height(16.dp))
                     }
+                }
                 }
 
                 // Replying to banner if active
@@ -2012,7 +2097,6 @@ fun DiscussionsSheetDialog(
                 }
 
                 // @Mention Autocomplete Panel directly above the comment input bar
-                var commentSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(newCommentText.length)) }
                 val commentFieldValue = remember(newCommentText, commentSelection) {
                     val safeStart = commentSelection.start.coerceIn(0, newCommentText.length)
                     val safeEnd = commentSelection.end.coerceIn(0, newCommentText.length)
@@ -2027,7 +2111,6 @@ fun DiscussionsSheetDialog(
                         commentFieldValue.selection.end
                     )
                 }
-                var selectedMentionMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
                 val socialActions = LocalSocialTextActions.current
 
                 MentionAutocompletePanel(
@@ -2139,56 +2222,78 @@ fun DiscussionsSheetDialog(
                                 if (replyingToComment != null) {
                                     val parentId = replyingToComment!!.id
                                     val targetAuthorName = replyingToAuthor ?: replyingToComment!!.author.name
-                                    val optimisticReply = Comment(
-                                        id = tempId,
-                                        author = currentUser,
-                                        text = trimmedText,
-                                        timestamp = "Just now",
-                                        parentCommentId = parentId,
-                                        replyToAuthorName = if (!targetAuthorName.equals(replyingToComment!!.author.name, ignoreCase = true)) targetAuthorName else null,
-                                        imageUrl = selectedImageUri?.toString()
-                                    )
-                                    // Add reply at the bottom of parent comment's replies
-                                    liveComments = liveComments.map { p ->
-                                        if (p.id == parentId) {
-                                            p.copy(replies = (p.replies.filter { it.id != tempId } + optimisticReply).distinctBy { it.id })
-                                        } else p
-                                    }
-                                    expandedCommentIds = expandedCommentIds + parentId
-                                    coroutineScope.launch {
-                                        val result = FeedInteractionApiService.addComment(
-                                            post = post,
-                                            userId = currentUser.id,
+                                    if (currentUser.id <= 0L) {
+                                        onAddReply?.invoke(parentId, trimmedText)
+                                    } else {
+                                        val attachmentUriStr = selectedImageUri?.toString()
+                                        val optimisticReply = Comment(
+                                            id = tempId,
+                                            author = currentUser,
                                             text = trimmedText,
+                                            timestamp = "Just now",
                                             parentCommentId = parentId,
-                                            imageUrl = selectedImageUri?.toString(),
-                                            mentionedUserIds = resolvedMentions
+                                            replyToAuthorName = if (!targetAuthorName.equals(replyingToComment!!.author.name, ignoreCase = true)) targetAuthorName else null,
+                                            imageUrl = attachmentUriStr,
+                                            userId = currentUser.id
                                         )
-                                        if (resolvedMentions.isNotEmpty()) {
-                                            com.unera.social.data.NotificationsApiService.sendMentionNotifications(
-                                                actorId = currentUser.id,
-                                                mentionedUserIds = resolvedMentions,
-                                                entityType = "reply",
-                                                entityId = post.id,
-                                                commentId = result?.comment?.id ?: parentId,
-                                                groupId = post.groupId,
-                                                previewText = trimmedText
-                                            )
+                                        // Add reply at the bottom of parent comment's replies
+                                        liveComments = liveComments.map { p ->
+                                            if (p.id == parentId) {
+                                                p.copy(replies = (p.replies.filter { it.id != tempId } + optimisticReply).distinctBy { it.id })
+                                            } else p
                                         }
-                                        if (result?.comment != null) {
-                                            val serverComment = result.comment
-                                            liveComments = liveComments.map { p ->
-                                                if (p.id == parentId) {
-                                                    val updatedReplies = p.replies.map { r ->
-                                                        if (r.id == tempId) serverComment else r
-                                                    }.distinctBy { it.id }
-                                                    p.copy(replies = updatedReplies)
-                                                } else p
+                                        expandedCommentIds = expandedCommentIds + parentId
+                                        postState = postState.copy(commentsCount = postState.commentsCount + 1)
+                                        coroutineScope.launch {
+                                            val result = FeedInteractionApiService.addComment(
+                                                post = post,
+                                                userId = currentUser.id,
+                                                text = trimmedText,
+                                                parentCommentId = parentId,
+                                                imageUrl = attachmentUriStr,
+                                                mentionedUserIds = resolvedMentions
+                                            )
+                                            if (result?.comment != null) {
+                                                val serverComment = result.comment.copy(
+                                                    parentCommentId = parentId,
+                                                    replyToAuthorName = result.comment.replyToAuthorName ?: optimisticReply.replyToAuthorName
+                                                )
+                                                liveComments = liveComments.map { p ->
+                                                    if (p.id == parentId) {
+                                                        val updatedReplies = p.replies.map { r ->
+                                                            if (r.id == tempId) serverComment else r
+                                                        }.distinctBy { it.id }
+                                                        p.copy(replies = updatedReplies)
+                                                    } else p
+                                                }
+                                                onSyncReplyAdded?.invoke(parentId, serverComment)
+                                                if (resolvedMentions.isNotEmpty()) {
+                                                    com.unera.social.data.NotificationsApiService.sendMentionNotifications(
+                                                        actorId = currentUser.id,
+                                                        mentionedUserIds = resolvedMentions,
+                                                        entityType = "reply",
+                                                        entityId = post.id,
+                                                        commentId = serverComment.id,
+                                                        groupId = post.groupId,
+                                                        previewText = trimmedText
+                                                    )
+                                                }
+                                            } else {
+                                                // Roll back failed optimistic reply
+                                                liveComments = liveComments.map { p ->
+                                                    if (p.id == parentId) {
+                                                        p.copy(replies = p.replies.filter { it.id != tempId })
+                                                    } else p
+                                                }
+                                                postState = postState.copy(commentsCount = (postState.commentsCount - 1).coerceAtLeast(0))
+                                                android.widget.Toast.makeText(
+                                                    dialogContext,
+                                                    "Could not post reply. Please try again.",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
                                             }
                                         }
                                     }
-                                    // Notify reply listener rather than calling onAddComment
-                                    onAddReply?.invoke(parentId, trimmedText)
                                 } else {
                                     val optimistic = Comment(
                                         id = tempId,
@@ -2253,7 +2358,15 @@ fun DiscussionsSheetDialog(
                 isAdmin = currentUser.role in listOf("admin", "moderator"),
                 onToggleHide = { commentId ->
                     val newHidden = !c.isHidden
-                    liveComments = liveComments.map { if (it.id == commentId) it.copy(isHidden = newHidden) else it }
+                    liveComments = liveComments.map { p ->
+                        when {
+                            p.id == commentId -> p.copy(isHidden = newHidden)
+                            p.replies.any { it.id == commentId } -> p.copy(
+                                replies = p.replies.map { r -> if (r.id == commentId) r.copy(isHidden = newHidden) else r }
+                            )
+                            else -> p
+                        }
+                    }
                     coroutineScope.launch {
                         FeedInteractionApiService.hideComment(
                             itemType = itemType,
@@ -2267,7 +2380,9 @@ fun DiscussionsSheetDialog(
                     selectedCommentForActions = null
                 },
                 onDelete = { commentId ->
-                    liveComments = liveComments.filter { it.id != commentId }
+                    liveComments = liveComments
+                        .filter { it.id != commentId }
+                        .map { p -> p.copy(replies = p.replies.filter { it.id != commentId }) }
                     coroutineScope.launch {
                         FeedInteractionApiService.deleteComment(
                             itemType = itemType,
@@ -2280,10 +2395,39 @@ fun DiscussionsSheetDialog(
                     selectedCommentForActions = null
                 },
                 onReply = { comment ->
-                    replyingToComment = comment
+                    val rootParent = if (comment.parentCommentId != null && comment.parentCommentId > 0L) {
+                        liveComments.find { it.id == comment.parentCommentId } ?: comment
+                    } else comment
+                    replyingToComment = rootParent
                     replyingToAuthor = comment.author.name
+                    expandedCommentIds = expandedCommentIds + rootParent.id
+                    runCatching { commentInputFocusRequester.requestFocus() }
                 }
             )
+        }
+
+        // Share Destination Bottom Sheet inside Discussion (so Share lets user pick where to share instead of auto-counting)
+        if (showShareSheet) {
+            val dispatchShare: (String) -> Unit = { dest ->
+                showShareSheet = false
+                if (currentUser.id > 0L) {
+                    postState = postState.copy(sharesCount = postState.sharesCount + 1)
+                }
+                if (onSharePostWithDestination != null) {
+                    onSharePostWithDestination(dest)
+                } else {
+                    onSharePost?.invoke()
+                }
+            }
+            ShareBottomSheetDialog(
+                post = postState,
+                onDismiss = { showShareSheet = false },
+                onShareToFeed = { dispatchShare("feed") },
+                onShareToGroup = { dispatchShare("group") },
+                onSendMessage = { dispatchShare("message") },
+                onCopyLink = { dispatchShare("copy") }
+            )
+        }
         }
         }
     }
@@ -2307,10 +2451,16 @@ fun ReelCommentsBottomSheetDialog(
     onDeleteComment: ((Long) -> Unit)? = null,
     onToggleHideComment: ((Long, Boolean) -> Unit)? = null,
     onProfileClick: ((User) -> Unit)? = null,
-    allUsers: List<User> = emptyList()
+    allUsers: List<User> = emptyList(),
+    onSyncCommentLike: ((commentId: Long, isLiked: Boolean, likesCount: Int, reactionType: String?) -> Unit)? = null,
+    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val dialogContext = LocalContext.current
+    val parentSocialActions = LocalSocialTextActions.current
     var newCommentText by remember { mutableStateOf("") }
+    var reelCommentSel by remember { mutableStateOf(androidx.compose.ui.text.TextRange(0)) }
+    var selectedMentionMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
     var replyingToComment by remember { mutableStateOf<Comment?>(null) }
     var replyingToAuthor by remember { mutableStateOf<String?>(null) }
@@ -2375,6 +2525,18 @@ fun ReelCommentsBottomSheetDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        CompositionLocalProvider(
+            LocalSocialTextActions provides parentSocialActions.copy(
+                onMentionClick = { username, userId ->
+                    onDismiss()
+                    parentSocialActions.onMentionClick(username, userId)
+                },
+                onHashtagClick = { tag ->
+                    onDismiss()
+                    parentSocialActions.onHashtagClick(tag)
+                }
+            )
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2499,6 +2661,73 @@ fun ReelCommentsBottomSheetDialog(
                                 val isExpanded = expandedCommentIds.contains(comment.id)
                                 val itemType = "post"
 
+                                val updateCommentOrReply: (Long, (Comment) -> Comment) -> Unit = { targetId, transform ->
+                                    liveComments = liveComments.map { p ->
+                                        when {
+                                            p.id == targetId -> transform(p)
+                                            p.replies.any { it.id == targetId } -> p.copy(
+                                                replies = p.replies.map { r -> if (r.id == targetId) transform(r) else r }
+                                            )
+                                            else -> p
+                                        }
+                                    }
+                                }
+                                val performCommentOrReplyLike: (Comment, String?) -> Unit = { target, explicitReaction ->
+                                    if (currentUser.id <= 0L) {
+                                        onLikeComment(target.id)
+                                    } else if (target.id > 0L) {
+                                        val prevLiked = target.isLiked
+                                        val prevCount = target.likesCount
+                                        val prevReaction = target.myReaction
+                                        val newLiked = if (explicitReaction != null) true else !prevLiked
+                                        val newCount = when {
+                                            explicitReaction != null -> if (!prevLiked) prevCount + 1 else prevCount
+                                            newLiked -> prevCount + 1
+                                            else -> (prevCount - 1).coerceAtLeast(0)
+                                        }
+                                        val newReaction = if (newLiked) (explicitReaction ?: "like") else null
+                                        val shouldCallToggleApi = explicitReaction == null || !prevLiked
+
+                                        updateCommentOrReply(target.id) { c ->
+                                            c.copy(isLiked = newLiked, myReaction = newReaction, likesCount = newCount)
+                                        }
+                                        com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                            c.copy(isLiked = newLiked, myReaction = newReaction, likesCount = newCount)
+                                        }
+                                        onSyncCommentLike?.invoke(target.id, newLiked, newCount, newReaction)
+
+                                        if (shouldCallToggleApi) {
+                                            coroutineScope.launch {
+                                                val res = FeedInteractionApiService.likeCommentDetailed(
+                                                    itemType = itemType,
+                                                    commentId = target.id,
+                                                    userId = currentUser.id
+                                                )
+                                                if (res.success) {
+                                                    val finalLiked = res.isLiked ?: newLiked
+                                                    val finalCount = res.likesCount ?: newCount
+                                                    val finalReaction = if (finalLiked) (newReaction ?: "like") else null
+                                                    updateCommentOrReply(target.id) { c ->
+                                                        c.copy(isLiked = finalLiked, myReaction = finalReaction, likesCount = finalCount)
+                                                    }
+                                                    com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                                        c.copy(isLiked = finalLiked, myReaction = finalReaction, likesCount = finalCount)
+                                                    }
+                                                    onSyncCommentLike?.invoke(target.id, finalLiked, finalCount, finalReaction)
+                                                } else {
+                                                    updateCommentOrReply(target.id) { c ->
+                                                        c.copy(isLiked = prevLiked, myReaction = prevReaction, likesCount = prevCount)
+                                                    }
+                                                    com.unera.social.data.CommentsCache.updateCachedComment(target.id) { c ->
+                                                        c.copy(isLiked = prevLiked, myReaction = prevReaction, likesCount = prevCount)
+                                                    }
+                                                    onSyncCommentLike?.invoke(target.id, prevLiked, prevCount, prevReaction)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                                     CommentItemRow(
                                         comment = comment,
@@ -2510,60 +2739,42 @@ fun ReelCommentsBottomSheetDialog(
                                                 expandedCommentIds + comment.id
                                             }
                                         },
-                                        onLike = {
-                                            liveComments = liveComments.map { c ->
-                                                if (c.id == comment.id) {
-                                                    val newLiked = !c.isLiked
-                                                    val newCount = if (newLiked) c.likesCount + 1 else (c.likesCount - 1).coerceAtLeast(0)
-                                                    c.copy(isLiked = newLiked, myReaction = if (newLiked) "like" else null, likesCount = newCount)
-                                                } else c
-                                            }
-                                            coroutineScope.launch {
-                                                FeedInteractionApiService.likeComment(itemType, comment.id, currentUser.id)
-                                            }
-                                            onLikeComment(comment.id)
-                                        },
-                                        onReact = { reactionType ->
-                                            liveComments = liveComments.map { c ->
-                                                if (c.id == comment.id) {
-                                                    val wasLiked = c.isLiked
-                                                    val newCount = if (!wasLiked) c.likesCount + 1 else c.likesCount
-                                                    c.copy(isLiked = true, myReaction = reactionType, likesCount = newCount)
-                                                } else c
-                                            }
-                                            coroutineScope.launch {
-                                                FeedInteractionApiService.likeComment(itemType, comment.id, currentUser.id)
-                                            }
-                                            onLikeComment(comment.id)
-                                        },
+                                        onLike = { performCommentOrReplyLike(comment, null) },
+                                        onReact = { reactionType -> performCommentOrReplyLike(comment, reactionType) },
                                         onReply = {
                                             runWithCommentActionLoader {
                                                 replyingToComment = comment
                                                 replyingToAuthor = comment.author.name
+                                                expandedCommentIds = expandedCommentIds + comment.id
                                                 runCatching { commentInputFocusRequester.requestFocus() }
                                             }
                                         },
-                                        onLikeReply = { reply ->
-                                            liveComments = liveComments.map { p ->
-                                                if (p.id == comment.id) {
-                                                    p.copy(replies = p.replies.map { r ->
-                                                        if (r.id == reply.id) {
-                                                            val newLiked = !r.isLiked
-                                                            val newCount = if (newLiked) r.likesCount + 1 else (r.likesCount - 1).coerceAtLeast(0)
-                                                            r.copy(isLiked = newLiked, likesCount = newCount)
-                                                        } else r
-                                                    })
-                                                } else p
-                                            }
-                                            coroutineScope.launch {
-                                                FeedInteractionApiService.likeComment(itemType, reply.id, currentUser.id)
-                                            }
-                                            onLikeComment(reply.id)
-                                        },
-                                        onReplyToUser = { _, targetName ->
+                                        onLikeReply = { reply -> performCommentOrReplyLike(reply, null) },
+                                        onReactReply = { reply, reactionType -> performCommentOrReplyLike(reply, reactionType) },
+                                        onReplyToUser = { targetReply, targetName ->
                                             runWithCommentActionLoader {
                                                 replyingToComment = comment
-                                                replyingToAuthor = targetName
+                                                val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
+                                                val resolvedUser = allUsers.find { it.id == targetUid }
+                                                    ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
+                                                val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
+                                                    ?: resolvedUser.name.ifBlank { targetReply.author.name }
+                                                replyingToAuthor = displayName
+                                                expandedCommentIds = expandedCommentIds + comment.id
+                                                val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
+                                                    resolvedUser.copy(name = displayName)
+                                                )
+                                                if (mentionHandle.isNotBlank()) {
+                                                    val prefix = "@$mentionHandle "
+                                                    if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
+                                                        val updated = prefix + newCommentText.trimStart()
+                                                        newCommentText = updated
+                                                        reelCommentSel = androidx.compose.ui.text.TextRange(updated.length)
+                                                    }
+                                                    if (targetUid > 0L) {
+                                                        selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
+                                                    }
+                                                }
                                                 runCatching { commentInputFocusRequester.requestFocus() }
                                             }
                                         },
@@ -2572,7 +2783,13 @@ fun ReelCommentsBottomSheetDialog(
                                                 selectedCommentForActions = comment
                                             }
                                         },
+                                        onMoreOptionsReply = { reply ->
+                                            runWithCommentActionLoader {
+                                                selectedCommentForActions = reply
+                                            }
+                                        },
                                         onUserClick = { onProfileClick?.invoke(comment.author) },
+                                        onUserClickReply = { replyAuthor -> onProfileClick?.invoke(replyAuthor) },
                                         allUsers = allUsers,
                                         currentUser = currentUser
                                     )
@@ -2732,7 +2949,6 @@ fun ReelCommentsBottomSheetDialog(
                         }
 
                         // @Mention autocomplete for Reel comments
-                        var reelCommentSel by remember { mutableStateOf(androidx.compose.ui.text.TextRange(newCommentText.length)) }
                         val reelFieldVal = remember(newCommentText, reelCommentSel) {
                             val s = reelCommentSel.start.coerceIn(0, newCommentText.length)
                             val e = reelCommentSel.end.coerceIn(0, newCommentText.length)
@@ -2806,46 +3022,84 @@ fun ReelCommentsBottomSheetDialog(
                             onClick = {
                                 if (canSend) {
                                     val trimmedText = newCommentText.trim()
+                                    val resolvedMentions = com.unera.social.data.SocialEntityParser.resolveMentionedUserIds(
+                                        text = trimmedText,
+                                        knownUsers = parentSocialActions.knownUsers,
+                                        selectedHandleToUserId = selectedMentionMap,
+                                        excludeUserId = currentUser.id
+                                    )
                                     val tempId = -System.currentTimeMillis()
                                     if (replyingToComment != null) {
                                         val parentId = replyingToComment!!.id
                                         val targetAuthorName = replyingToAuthor ?: replyingToComment!!.author.name
-                                        val optimisticReply = Comment(
-                                            id = tempId,
-                                            author = currentUser,
-                                            text = trimmedText,
-                                            timestamp = "Just now",
-                                            parentCommentId = parentId,
-                                            replyToAuthorName = if (!targetAuthorName.equals(replyingToComment!!.author.name, ignoreCase = true)) targetAuthorName else null,
-                                            imageUrl = selectedImageUri?.toString()
-                                        )
-                                        liveComments = liveComments.map { p ->
-                                            if (p.id == parentId) {
-                                                p.copy(replies = (p.replies.filter { it.id != tempId } + optimisticReply).distinctBy { it.id })
-                                            } else p
-                                        }
-                                        expandedCommentIds = expandedCommentIds + parentId
-                                        coroutineScope.launch {
-                                            val result = FeedInteractionApiService.addComment(
-                                                post = post,
-                                                userId = currentUser.id,
+                                        if (currentUser.id <= 0L) {
+                                            onAddReply?.invoke(parentId, trimmedText)
+                                        } else {
+                                            val attachmentUriStr = selectedImageUri?.toString()
+                                            val optimisticReply = Comment(
+                                                id = tempId,
+                                                author = currentUser,
                                                 text = trimmedText,
+                                                timestamp = "Just now",
                                                 parentCommentId = parentId,
-                                                imageUrl = selectedImageUri?.toString()
+                                                replyToAuthorName = if (!targetAuthorName.equals(replyingToComment!!.author.name, ignoreCase = true)) targetAuthorName else null,
+                                                imageUrl = attachmentUriStr,
+                                                userId = currentUser.id
                                             )
-                                            if (result?.comment != null) {
-                                                val serverComment = result.comment
-                                                liveComments = liveComments.map { p ->
-                                                    if (p.id == parentId) {
-                                                        val updatedReplies = p.replies.map { r ->
-                                                            if (r.id == tempId) serverComment else r
-                                                        }.distinctBy { it.id }
-                                                        p.copy(replies = updatedReplies)
-                                                    } else p
+                                            liveComments = liveComments.map { p ->
+                                                if (p.id == parentId) {
+                                                    p.copy(replies = (p.replies.filter { it.id != tempId } + optimisticReply).distinctBy { it.id })
+                                                } else p
+                                            }
+                                            expandedCommentIds = expandedCommentIds + parentId
+                                            coroutineScope.launch {
+                                                val result = FeedInteractionApiService.addComment(
+                                                    post = post,
+                                                    userId = currentUser.id,
+                                                    text = trimmedText,
+                                                    parentCommentId = parentId,
+                                                    imageUrl = attachmentUriStr,
+                                                    mentionedUserIds = resolvedMentions
+                                                )
+                                                if (result?.comment != null) {
+                                                    val serverComment = result.comment.copy(
+                                                        parentCommentId = parentId,
+                                                        replyToAuthorName = result.comment.replyToAuthorName ?: optimisticReply.replyToAuthorName
+                                                    )
+                                                    liveComments = liveComments.map { p ->
+                                                        if (p.id == parentId) {
+                                                            val updatedReplies = p.replies.map { r ->
+                                                                if (r.id == tempId) serverComment else r
+                                                            }.distinctBy { it.id }
+                                                            p.copy(replies = updatedReplies)
+                                                        } else p
+                                                    }
+                                                    onSyncReplyAdded?.invoke(parentId, serverComment)
+                                                    if (resolvedMentions.isNotEmpty()) {
+                                                        com.unera.social.data.NotificationsApiService.sendMentionNotifications(
+                                                            actorId = currentUser.id,
+                                                            mentionedUserIds = resolvedMentions,
+                                                            entityType = "reply",
+                                                            entityId = post.id,
+                                                            commentId = serverComment.id,
+                                                            groupId = post.groupId,
+                                                            previewText = trimmedText
+                                                        )
+                                                    }
+                                                } else {
+                                                    liveComments = liveComments.map { p ->
+                                                        if (p.id == parentId) {
+                                                            p.copy(replies = p.replies.filter { it.id != tempId })
+                                                        } else p
+                                                    }
+                                                    android.widget.Toast.makeText(
+                                                        dialogContext,
+                                                        "Could not post reply. Please try again.",
+                                                        android.widget.Toast.LENGTH_SHORT
+                                                    ).show()
                                                 }
                                             }
                                         }
-                                        onAddReply?.invoke(parentId, trimmedText)
                                     } else {
                                         val optimistic = Comment(
                                             id = tempId,
@@ -2864,6 +3118,8 @@ fun ReelCommentsBottomSheetDialog(
                                         }
                                     }
                                     newCommentText = ""
+                                    reelCommentSel = androidx.compose.ui.text.TextRange(0)
+                                    selectedMentionMap = emptyMap()
                                     selectedImageUri = null
                                     replyingToComment = null
                                     replyingToAuthor = null
@@ -2901,7 +3157,15 @@ fun ReelCommentsBottomSheetDialog(
                 isAdmin = currentUser.role in listOf("admin", "moderator"),
                 onToggleHide = { commentId ->
                     val newHidden = !c.isHidden
-                    liveComments = liveComments.map { if (it.id == commentId) it.copy(isHidden = newHidden) else it }
+                    liveComments = liveComments.map { p ->
+                        when {
+                            p.id == commentId -> p.copy(isHidden = newHidden)
+                            p.replies.any { it.id == commentId } -> p.copy(
+                                replies = p.replies.map { r -> if (r.id == commentId) r.copy(isHidden = newHidden) else r }
+                            )
+                            else -> p
+                        }
+                    }
                     coroutineScope.launch {
                         FeedInteractionApiService.hideComment(
                             itemType = itemType,
@@ -2915,7 +3179,9 @@ fun ReelCommentsBottomSheetDialog(
                     selectedCommentForActions = null
                 },
                 onDelete = { commentId ->
-                    liveComments = liveComments.filter { it.id != commentId }
+                    liveComments = liveComments
+                        .filter { it.id != commentId }
+                        .map { p -> p.copy(replies = p.replies.filter { it.id != commentId }) }
                     coroutineScope.launch {
                         FeedInteractionApiService.deleteComment(
                             itemType = itemType,
@@ -2928,10 +3194,16 @@ fun ReelCommentsBottomSheetDialog(
                     selectedCommentForActions = null
                 },
                 onReply = { comment ->
-                    replyingToComment = comment
+                    val rootParent = if (comment.parentCommentId != null && comment.parentCommentId > 0L) {
+                        liveComments.find { it.id == comment.parentCommentId } ?: comment
+                    } else comment
+                    replyingToComment = rootParent
                     replyingToAuthor = comment.author.name
+                    expandedCommentIds = expandedCommentIds + rootParent.id
+                    runCatching { commentInputFocusRequester.requestFocus() }
                 }
             )
+        }
         }
     }
 }
@@ -3038,6 +3310,8 @@ fun StoryCommentsBottomSheetDialog(
             (currentUser.id > 0L && currentUser.id == story.author.id)
         )
 
+    val parentStorySocialActions = LocalSocialTextActions.current
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -3045,6 +3319,18 @@ fun StoryCommentsBottomSheetDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        CompositionLocalProvider(
+            LocalSocialTextActions provides parentStorySocialActions.copy(
+                onMentionClick = { username, userId ->
+                    onDismiss()
+                    parentStorySocialActions.onMentionClick(username, userId)
+                },
+                onHashtagClick = { tag ->
+                    onDismiss()
+                    parentStorySocialActions.onHashtagClick(tag)
+                }
+            )
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -3125,6 +3411,7 @@ fun StoryCommentsBottomSheetDialog(
                     HorizontalDivider(color = AppColors.border, thickness = 1.dp)
 
                     // Scrollable list of live story discussions & replies (exact ReelVideo comment panel styling)
+                    ProvideScrollGestureGuard(listState) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -3262,6 +3549,7 @@ fun StoryCommentsBottomSheetDialog(
                         item {
                             Spacer(modifier = Modifier.height(16.dp))
                         }
+                    }
                     }
 
                     if (effectiveIsGuest) {
@@ -3623,6 +3911,7 @@ fun StoryCommentsBottomSheetDialog(
                 }
             )
         }
+        }
     }
 }
 
@@ -3640,6 +3929,7 @@ private fun CommentItemRow(
     onMoreOptions: (() -> Unit)? = null,
     onMoreOptionsReply: ((Comment) -> Unit)? = null,
     onUserClick: (() -> Unit)? = null,
+    onUserClickReply: ((User) -> Unit)? = null,
     allUsers: List<User> = emptyList(),
     currentUser: User? = null,
     isHighlighted: Boolean = false
@@ -3722,7 +4012,7 @@ private fun CommentItemRow(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable { onUserClick?.invoke() }
+                                modifier = Modifier.scrollSafeClickable(showIndication = false) { onUserClick?.invoke() }
                             ) {
                                 Text(
                                     text = authorUser.name,
@@ -3825,15 +4115,15 @@ private fun CommentItemRow(
 
                         Box(
                             modifier = Modifier
-                                .pointerInput(comment.id, showReactionDock) {
-                                    detectTapGestures(
-                                        onLongPress = { showReactionDock = true },
-                                        onTap = {
-                                            if (showReactionDock) showReactionDock = false
-                                            else onLike()
-                                        }
-                                    )
-                                }
+                                .scrollSafeTapGestures(
+                                    comment.id,
+                                    showReactionDock,
+                                    onLongPress = { showReactionDock = true },
+                                    onTap = {
+                                        if (showReactionDock) showReactionDock = false
+                                        else onLike()
+                                    }
+                                )
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (currentReaction != null) {
@@ -3875,7 +4165,7 @@ private fun CommentItemRow(
                         color = AppColors.textSecondary,
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
-                            .clickable(onClick = onReply)
+                            .scrollSafeClickable(showIndication = false, onClick = onReply)
                     )
 
                     if (comment.likesCount > 0) {
@@ -3911,6 +4201,7 @@ private fun CommentItemRow(
                 onReactReply = onReactReply,
                 onReplyToUser = onReplyToUser,
                 onMoreOptionsReply = onMoreOptionsReply,
+                onUserClickReply = onUserClickReply,
                 allUsers = allUsers,
                 currentUser = currentUser
             )
@@ -3927,6 +4218,7 @@ private fun CompactThreadedReplies(
     onReactReply: ((Comment, String) -> Unit)? = null,
     onReplyToUser: (Comment, String) -> Unit,
     onMoreOptionsReply: ((Comment) -> Unit)? = null,
+    onUserClickReply: ((User) -> Unit)? = null,
     allUsers: List<User> = emptyList(),
     currentUser: User? = null
 ) {
@@ -3968,7 +4260,7 @@ private fun CompactThreadedReplies(
                         drawPath(path, color = threadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                     }
                     .padding(start = 42.dp, top = 6.dp, bottom = 4.dp)
-                    .clickable(onClick = onToggleExpand),
+                    .scrollSafeClickable(showIndication = false, onClick = onToggleExpand),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -3988,8 +4280,9 @@ private fun CompactThreadedReplies(
                 isExpanded = false,
                 onLike = { onLikeReply(latestReply) },
                 onReact = { reactionType -> onReactReply?.invoke(latestReply, reactionType) ?: onLikeReply(latestReply) },
-                onReply = { onReplyToUser(latestReply, latestReply.author.name) },
+                onReply = { resolvedName -> onReplyToUser(latestReply, resolvedName) },
                 onMoreOptions = onMoreOptionsReply?.let { cb -> { cb(latestReply) } },
+                onUserClick = onUserClickReply,
                 allUsers = allUsers,
                 currentUser = currentUser
             )
@@ -4006,8 +4299,9 @@ private fun CompactThreadedReplies(
                     isExpanded = isExpanded,
                     onLike = { onLikeReply(reply) },
                     onReact = { reactionType -> onReactReply?.invoke(reply, reactionType) ?: onLikeReply(reply) },
-                    onReply = { onReplyToUser(reply, reply.author.name) },
+                    onReply = { resolvedName -> onReplyToUser(reply, resolvedName) },
                     onMoreOptions = onMoreOptionsReply?.let { cb -> { cb(reply) } },
+                    onUserClick = onUserClickReply,
                     allUsers = allUsers,
                     currentUser = currentUser
                 )
@@ -4035,7 +4329,7 @@ private fun CompactThreadedReplies(
                             drawPath(path, color = threadLineColor, style = Stroke(width = stroke, cap = StrokeCap.Round))
                         }
                         .padding(start = 42.dp, top = 4.dp, bottom = 6.dp)
-                        .clickable(onClick = onToggleExpand),
+                        .scrollSafeClickable(showIndication = false, onClick = onToggleExpand),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -4058,11 +4352,13 @@ private fun CompactReplyItem(
     isExpanded: Boolean,
     onLike: () -> Unit,
     onReact: (String) -> Unit = {},
-    onReply: () -> Unit,
+    onReply: (String) -> Unit,
     onMoreOptions: (() -> Unit)? = null,
+    onUserClick: ((User) -> Unit)? = null,
     allUsers: List<User> = emptyList(),
     currentUser: User? = null
 ) {
+    val socialActions = LocalSocialTextActions.current
     var isTextExpanded by remember { mutableStateOf(false) }
     var hasOverflow by remember { mutableStateOf(false) }
     var showReactionDock by remember { mutableStateOf(false) }
@@ -4146,7 +4442,8 @@ private fun CompactReplyItem(
             name = replyAuthorUser.name,
             imageUrl = replyAuthorUser.profileImageUrl,
             size = 24.dp,
-            username = replyAuthorUser.username
+            username = replyAuthorUser.username,
+            onClick = { onUserClick?.invoke(replyAuthorUser) }
         )
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -4182,7 +4479,10 @@ private fun CompactReplyItem(
                                 fontSize = 19.sp,
                                 color = AppColors.textPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.scrollSafeClickable(showIndication = false) {
+                                    onUserClick?.invoke(replyAuthorUser)
+                                }
                             )
                             // Verification tick appears right next to the user name
                             if (replyAuthorUser.isVerified) {
@@ -4210,7 +4510,14 @@ private fun CompactReplyItem(
                                     fontSize = 14.sp,
                                     color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF93C5FD),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false) {
+                                        val matched = com.unera.social.data.SocialEntityParser.findUserByMentionHandle(
+                                            targetUser,
+                                            allUsers
+                                        )
+                                        socialActions.onMentionClick(targetUser, matched?.id)
+                                    }
                                 )
                             }
                         }
@@ -4267,7 +4574,7 @@ private fun CompactReplyItem(
                                     tint = AppColors.textSecondary,
                                     modifier = Modifier
                                         .size(16.dp)
-                                        .clickable { isTextExpanded = !isTextExpanded }
+                                        .scrollSafeClickable(showIndication = false) { isTextExpanded = !isTextExpanded }
                                 )
                             }
                         }
@@ -4319,15 +4626,15 @@ private fun CompactReplyItem(
                     }
 
                     Box(
-                        modifier = Modifier.pointerInput(reply.id, showReactionDock) {
-                            detectTapGestures(
-                                onLongPress = { showReactionDock = true },
-                                onTap = {
-                                    if (showReactionDock) showReactionDock = false
-                                    else onLike()
-                                }
-                            )
-                        }
+                        modifier = Modifier.scrollSafeTapGestures(
+                            reply.id,
+                            showReactionDock,
+                            onLongPress = { showReactionDock = true },
+                            onTap = {
+                                if (showReactionDock) showReactionDock = false
+                                else onLike()
+                            }
+                        )
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (replyReaction != null) {
@@ -4360,7 +4667,9 @@ private fun CompactReplyItem(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppColors.textSecondary,
-                    modifier = Modifier.clickable(onClick = onReply)
+                    modifier = Modifier.scrollSafeClickable(showIndication = false) {
+                        onReply(replyAuthorUser.name)
+                    }
                 )
 
                 if (reply.likesCount > 0) {

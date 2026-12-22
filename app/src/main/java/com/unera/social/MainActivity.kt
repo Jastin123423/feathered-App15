@@ -461,6 +461,7 @@ fun FeatheredApp(
                         onOpenProduct = { product -> viewModel.setSelectedProductForDetail(product) },
                         onOpenMarketplace = { viewModel.setScreen(Screen.MARKETPLACE) },
                         onOpenEvent = { _ -> viewModel.setScreen(Screen.EVENTS) },
+                        onRsvpEvent = { id, target, prev -> viewModel.rsvpEvent(id, target, prev) },
                         onOpenGroup = { groupId ->
                             viewModel.setActiveGroupId(groupId)
                             viewModel.setScreen(Screen.GROUPS)
@@ -671,6 +672,7 @@ fun FeatheredApp(
                         onSavePost = { viewModel.toggleSavePost(it) },
                         onSharePost = { viewModel.sharePost(it) },
                         onSharePostItem = { post -> viewModel.sharePost(post) },
+                        onRsvpEvent = { id, target, prev -> viewModel.rsvpEvent(id, target, prev) },
                         onOpenProduct = { product -> viewModel.setSelectedProductForDetail(product) },
                         onDeleteProduct = { productId -> viewModel.deleteProductListing(productId) },
                         onUpdateUserDetails = { bio, work, edu, loc, web ->
@@ -1319,6 +1321,15 @@ fun FeatheredApp(
             },
             onSharePost = {
                 viewModel.sharePost(selectedPost)
+            },
+            onSharePostWithDestination = { dest ->
+                viewModel.sharePost(selectedPost, destination = dest)
+            },
+            onSyncCommentLike = { commentId, isLiked, likesCount, reactionType ->
+                viewModel.syncCommentLikeFromSheet(selectedPost.id, commentId, isLiked, likesCount, reactionType)
+            },
+            onSyncReplyAdded = { parentId, confirmedReply ->
+                viewModel.syncReplyFromSheet(selectedPost.id, parentId, confirmedReply)
             },
             onSavePost = {
                 viewModel.toggleSavePost(selectedPost.id)

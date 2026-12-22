@@ -237,7 +237,8 @@ object SmartNavigationCache {
                     }
                 }
                 if (cachedPosts == null || !cachedPosts.isFresh()) {
-                    val posts = PostsApiService.fetchUserPosts(userId)
+                    val viewerId = UserSessionManager.getCurrentUser()?.id?.takeIf { it > 0L }
+                    val posts = PostsApiService.fetchUserPosts(userId, viewerId = viewerId)
                     if (posts.isNotEmpty()) {
                         cacheProfilePosts(userId, posts)
                     }

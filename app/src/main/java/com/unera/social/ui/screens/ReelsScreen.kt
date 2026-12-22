@@ -25,6 +25,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import com.unera.social.ui.components.FeatheredIcons
+import com.unera.social.ui.components.ProvideScrollGestureGuard
+import com.unera.social.ui.components.scrollSafeClickable
+import com.unera.social.ui.components.scrollSafeTapGestures
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
@@ -388,6 +391,7 @@ fun ReelsScreen(
                 }
             }
 
+            ProvideScrollGestureGuard(pagerState) {
             VerticalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -422,6 +426,7 @@ fun ReelsScreen(
                     unreadNotificationsCount = unreadNotificationsCount,
                     unreadMessagesCount = unreadMessagesCount
                 )
+            }
             }
         } else {
             // Empty State
@@ -1044,7 +1049,7 @@ private fun FacebookVideoItemView(
                                     .size(44.dp)
                                     .clip(CircleShape)
                                     .border(1.5.dp, Color.White, CircleShape)
-                                    .clickable { onProfileClick(post.author.id) }
+                                    .scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) }
                             )
 
                             Text(
@@ -1057,7 +1062,7 @@ private fun FacebookVideoItemView(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f, fill = false)
-                                    .clickable { onProfileClick(post.author.id) }
+                                    .scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) }
                             )
 
                             Icon(
@@ -1075,7 +1080,7 @@ private fun FacebookVideoItemView(
                                     border = BorderStroke(1.dp, if (isFollowingLive) Color.White.copy(alpha = 0.6f) else Color(0xFF1877F2)),
                                     modifier = Modifier
                                         .height(30.dp)
-                                        .clickable {
+                                        .scrollSafeClickable {
                                             onFollow(post.author.id)
                                         }
                                 ) {
@@ -1115,7 +1120,7 @@ private fun FacebookVideoItemView(
                                     fontFamily = InterFontFamily,
                                     maxLines = maxLines,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable { isCaptionExpanded = !isCaptionExpanded }
+                                    modifier = Modifier.scrollSafeClickable(showIndication = false) { isCaptionExpanded = !isCaptionExpanded }
                                 )
                                 if (contentText.length > 60 && !isCaptionExpanded) {
                                     Text(
@@ -1124,7 +1129,7 @@ private fun FacebookVideoItemView(
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 15.sp,
                                         fontFamily = InterFontFamily,
-                                        modifier = Modifier.clickable { isCaptionExpanded = true }
+                                        modifier = Modifier.scrollSafeClickable(showIndication = false) { isCaptionExpanded = true }
                                     )
                                 }
                             }
@@ -1137,7 +1142,7 @@ private fun FacebookVideoItemView(
                                 color = FbBlue,
                                 modifier = Modifier
                                     .fillMaxWidth(0.9f)
-                                    .clickable {
+                                    .scrollSafeClickable {
                                         if (post.sponsoredCtaUrl.isNotBlank()) {
                                             try {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.sponsoredCtaUrl)))
@@ -1180,23 +1185,22 @@ private fun FacebookVideoItemView(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.35f))
-                                .pointerInput(Unit) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            coroutineScope.launch {
-                                                heartAnimScale = 1.35f
-                                                delay(120)
-                                                heartAnimScale = 1.0f
-                                            }
-                                            localLiked = !localLiked
-                                            localLikesCount = if (localLiked) localLikesCount + 1 else (localLikesCount - 1).coerceAtLeast(0)
-                                            onReact(post, if (localLiked) "love" else "")
-                                        },
-                                        onLongPress = {
-                                            showReactionDock = true
+                                .scrollSafeTapGestures(
+                                    post.id,
+                                    onTap = {
+                                        coroutineScope.launch {
+                                            heartAnimScale = 1.35f
+                                            delay(120)
+                                            heartAnimScale = 1.0f
                                         }
-                                    )
-                                }
+                                        localLiked = !localLiked
+                                        localLikesCount = if (localLiked) localLikesCount + 1 else (localLikesCount - 1).coerceAtLeast(0)
+                                        onReact(post, if (localLiked) "love" else "")
+                                    },
+                                    onLongPress = {
+                                        showReactionDock = true
+                                    }
+                                )
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
@@ -1223,7 +1227,7 @@ private fun FacebookVideoItemView(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.35f))
-                                .clickable { onOpenComments(post) }
+                                .scrollSafeClickable { onOpenComments(post) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
@@ -1248,7 +1252,7 @@ private fun FacebookVideoItemView(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.35f))
-                                .clickable { onShareClick(post) }
+                                .scrollSafeClickable { onShareClick(post) }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
