@@ -99,18 +99,14 @@ fun SongCardPlayButton(
 fun FeedVideoPostThumbnail(
     post: Post,
     onClick: () -> Unit,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    val rawThumbnail = remember(post) {
-        post.getPosterUrl().ifBlank {
-            post.mediaMeta.firstOrNull()?.thumbnailUrl
-                ?: post.mediaMeta.firstOrNull()?.thumb
-                ?: post.mediaUrl
-                ?: post.videoUrl
-                ?: ""
-        }
+    // Strict 0 KB video guarantee: ONLY load an actual image poster, NEVER decode or fetch video bytes in feed!
+    val imagePosterUrl = remember(post.id, post.mediaUrl, post.mediaMeta, post.mediaUrls) {
+        post.getImageOnlyPosterUrl()
     }
 
     val meta = post.mediaMeta.firstOrNull()
@@ -123,15 +119,6 @@ fun FeedVideoPostThumbnail(
     var dynamicRatio by remember(post.id) { mutableStateOf(metaRatio) }
     val effectiveRatio = dynamicRatio ?: metaRatio
 
-    val imageRequest = remember(rawThumbnail, post.id) {
-        val model = rawThumbnail.ifBlank { post.getDefaultPlayableVideoUrl() }
-        ImageRequest.Builder(context)
-            .data(model)
-            .crossfade(true)
-            .decoderFactory(VideoFrameDecoder.Factory())
-            .build()
-    }
-
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -142,14 +129,36 @@ fun FeedVideoPostThumbnail(
                     Modifier.heightIn(min = 220.dp, max = 520.dp)
                 }
             )
-            .background(Color(0xFF0A0F1D))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0E172A), Color(0xFF060B14))
+                )
+            )
             .clipToBounds()
             .clickable(onClick = onClick)
             .testTag("video_post_thumbnail_${post.id}"),
         contentAlignment = Alignment.Center
     ) {
-        val candidate = rawThumbnail.ifBlank { post.getDefaultPlayableVideoUrl() }
-        if (candidate.isNotBlank()) {
+        if (mediaTier != com.unera.social.data.FeedMediaTier.NONE && imagePosterUrl.isNotBlank()) {
+            val thumbPosterUrl = remember(post.id, post.mediaMeta) {
+                val m = post.mediaMeta.firstOrNull()
+                listOfNotNull(m?.thumb, m?.thumbnailUrl)
+                    .firstOrNull { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) }
+            }
+            val hasDistinct = remember(imagePosterUrl, thumbPosterUrl) {
+                com.unera.social.data.FeatheredMediaCache.hasDistinctThumb(imagePosterUrl, thumbPosterUrl)
+            }
+            val imageRequest = remember(imagePosterUrl, thumbPosterUrl, mediaTier, hasDistinct) {
+                if (mediaTier == com.unera.social.data.FeedMediaTier.THUMB_ONLY && hasDistinct && !thumbPosterUrl.isNullOrBlank()) {
+                    com.unera.social.data.FeatheredMediaCache.buildThumbRequest(context, thumbPosterUrl)
+                } else {
+                    com.unera.social.data.FeatheredMediaCache.buildFeedRequest(
+                        context = context,
+                        feedUrl = imagePosterUrl,
+                        thumbUrl = if (hasDistinct) thumbPosterUrl else null
+                    )
+                }
+            }
             AsyncImage(
                 model = imageRequest,
                 contentDescription = post.content.ifBlank { "Video thumbnail" },
@@ -194,15 +203,19 @@ fun InlinePostVideoPlayer(
 ) {
     val context = LocalContext.current
     var isPlaying by remember { mutableStateOf(false) }
+    var hasUserClickedPlay by remember(videoUrl) { mutableStateOf(false) }
 
-    val exoPlayer = remember(videoUrl) {
+    // 0 KB video guarantee: NEVER allocate or prepare ExoPlayer until user clicks Play.
+    // Once played, FeatheredMediaCache caches bytes permanently on disk for 0 KB replays.
+    val exoPlayer = remember(videoUrl, hasUserClickedPlay) {
         try {
-            if (videoUrl.isNotBlank()) {
-                ExoPlayer.Builder(context).build().apply {
+            if (hasUserClickedPlay && videoUrl.isNotBlank()) {
+                com.unera.social.data.FeatheredMediaCache.buildCachedExoPlayer(context).apply {
                     repeatMode = Player.REPEAT_MODE_ALL
                     val mediaItem = MediaItem.fromUri(videoUrl)
                     setMediaItem(mediaItem)
                     prepare()
+                    playWhenReady = true
                 }
             } else null
         } catch (_: Throwable) {
@@ -218,7 +231,7 @@ fun InlinePostVideoPlayer(
         }
     }
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, exoPlayer) {
         exoPlayer?.playWhenReady = isPlaying
     }
 
@@ -227,12 +240,23 @@ fun InlinePostVideoPlayer(
             .fillMaxWidth()
             .heightIn(min = 240.dp, max = 460.dp)
             .background(Color.Black)
-            .clickable { isPlaying = !isPlaying },
+            .clickable {
+                if (!hasUserClickedPlay) {
+                    hasUserClickedPlay = true
+                    isPlaying = true
+                } else {
+                    isPlaying = !isPlaying
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
-        if (!posterUrl.isNullOrBlank()) {
+        val safePoster = posterUrl?.takeIf { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) }
+        if (!safePoster.isNullOrBlank()) {
+            val posterRequest = remember(safePoster) {
+                com.unera.social.data.FeatheredMediaCache.buildFeedRequest(context, safePoster, safePoster)
+            }
             AsyncImage(
-                model = posterUrl,
+                model = posterRequest,
                 contentDescription = "Video Poster",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -377,14 +401,59 @@ fun FeedScreen(
         }
     }
 
+    // Zero-Jolt Smart Feed Buffer:
+    // Keeps user's scroll position 100% locked when new mixed posts arrive while scrolled down,
+    // while still applying in-place updates (likes, edits, comments, deletions, follow changes) immediately!
+    val feedScope = rememberCoroutineScope()
+    var stablePosts by remember { mutableStateOf(posts) }
+    var pendingFreshPosts by remember { mutableStateOf<List<Post>?>(null) }
+
+    LaunchedEffect(posts) {
+        val incoming = posts.distinctBy { "${it.postType}:${it.id}" }
+        val current = stablePosts
+        if (current.isEmpty() || listState.firstVisibleItemIndex < 3) {
+            stablePosts = incoming
+            pendingFreshPosts = null
+        } else {
+            val currentKeys = current.map { "${it.postType}:${it.id}" }.toSet()
+            val incomingByKey = incoming.associateBy { "${it.postType}:${it.id}" }
+            val currentTopKey = current.firstOrNull()?.let { "${it.postType}:${it.id}" }
+            val incomingTopKey = incoming.firstOrNull()?.let { "${it.postType}:${it.id}" }
+            val brandNewTopPosts = incoming.takeWhile { "${it.postType}:${it.id}" != currentTopKey }
+                .filter { !currentKeys.contains("${it.postType}:${it.id}") }
+
+            val brandNewTopKeys = brandNewTopPosts.map { "${it.postType}:${it.id}" }.toSet()
+
+            // Always sync in-place mutations (likes, comments, edits, deletions) onto currently displayed posts!
+            val updatedCurrent = current.mapNotNull { old ->
+                val k = "${old.postType}:${old.id}"
+                incomingByKey[k] // removes deleted posts & applies latest edits/counts cleanly without scroll jump
+            }
+            // Append newly paginated older posts at the bottom immediately without disturbing scroll position
+            val appendedTail = incoming.filter { post ->
+                val k = "${post.postType}:${post.id}"
+                !currentKeys.contains(k) && !brandNewTopKeys.contains(k)
+            }
+            val mergedStable = updatedCurrent + appendedTail
+            stablePosts = if (mergedStable.isNotEmpty()) mergedStable else incoming
+
+            // If brand new top posts arrived while scrolled deep, surface the "New posts" pill instead of jerking scroll!
+            if (brandNewTopPosts.isNotEmpty() && incomingTopKey != currentTopKey) {
+                pendingFreshPosts = incoming
+            } else if (pendingFreshPosts != null && incomingTopKey == currentTopKey) {
+                pendingFreshPosts = null
+            }
+        }
+    }
+
     // Merge real live ads from /api/ads/feeds every 5 posts only when real ads exist. Never fake ads.
-    val feedPosts = remember(posts, ads) {
-        if (ads.isEmpty()) {
-            posts
+    val feedPosts = remember(stablePosts, ads) {
+        val merged = if (ads.isEmpty()) {
+            stablePosts
         } else {
             val result = mutableListOf<Post>()
             var adIndex = 0
-            posts.forEachIndexed { i, p ->
+            stablePosts.forEachIndexed { i, p ->
                 result.add(p)
                 if ((i + 1) % 5 == 0 && adIndex < ads.size) {
                     val ad = ads[adIndex]
@@ -419,18 +488,79 @@ fun FeedScreen(
             }
             result
         }
+        merged.distinctBy { "${it.postType}:${it.id}" }
     }
 
-    // Lightweight prefetch of upcoming posts' avatars & comment previews while scrolling
-    LaunchedEffect(listState, feedPosts.size, currentUser.id) {
-        snapshotFlow { listState.firstVisibleItemIndex }
-            .collectLatest { firstIdx ->
-                val postStart = (firstIdx - 1).coerceAtLeast(0)
-                val postEnd = (postStart + 3).coerceAtMost(feedPosts.size)
-                for (i in postStart until postEnd) {
-                    val upcoming = feedPosts[i]
-                    if (upcoming.id > 0L) {
-                        SmartNavigationCache.prefetchPost(feedContext, this, upcoming, currentUser.id)
+    // Stable item-key -> index map (zero layout shift on mutations)
+    val postIndexByKey = remember(feedPosts) {
+        buildMap(feedPosts.size) {
+            feedPosts.forEachIndexed { idx, p ->
+                put("post_${p.postType}_${p.id}", idx)
+            }
+        }
+    }
+
+    // Compute currently visible post index range inside feedPosts (handles header items cleanly)
+    val headerCount = if (uploadState != null) 3 else 2
+    val visiblePostRange by remember(listState, feedPosts.size, headerCount, postIndexByKey) {
+        derivedStateOf {
+            if (feedPosts.isEmpty()) return@derivedStateOf 0 to -1
+            val visiblePostIndices = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val keyStr = info.key as? String ?: return@mapNotNull null
+                postIndexByKey[keyStr]
+            }
+            if (visiblePostIndices.isNotEmpty()) {
+                visiblePostIndices.min() to visiblePostIndices.max()
+            } else {
+                val approxFirst = (listState.firstVisibleItemIndex - headerCount).coerceIn(0, feedPosts.lastIndex)
+                approxFirst to (approxFirst + 1).coerceAtMost(feedPosts.lastIndex)
+            }
+        }
+    }
+
+    // Smart Velocity-Aware Distance Prefetcher (strictly 0 KB beyond 4th post!):
+    // - Distance 0..2 toward viewport -> immediately prefetch FEED image (ready in RAM before entering screen!)
+    // - Distance 3..4 toward viewport -> after 45ms fling settle, prefetch THUMBNAIL only (or single-pass image)
+    // - Distance > 4                  -> strictly 0 KB downloaded (not even 1 KB!)
+    LaunchedEffect(listState, feedPosts) {
+        snapshotFlow { visiblePostRange }
+            .collectLatest { (firstVisible, lastVisible) ->
+                if (feedPosts.isEmpty() || lastVisible < firstVisible) return@collectLatest
+                val windowStart = (firstVisible - 4).coerceAtLeast(0)
+                val windowEnd = (lastVisible + 4).coerceAtMost(feedPosts.lastIndex)
+
+                // Priority 1: Visible & 1..2 items toward viewport -> ensure FEED images are ready in RAM now
+                for (i in windowStart..windowEnd) {
+                    val distance = when {
+                        i in firstVisible..lastVisible -> 0
+                        i < firstVisible -> firstVisible - i
+                        else -> i - lastVisible
+                    }
+                    if (distance <= 2) {
+                        com.unera.social.data.FeatheredMediaCache.prefetchPostForTier(
+                            context = feedContext,
+                            post = feedPosts[i],
+                            tier = com.unera.social.data.FeedMediaTier.FEED
+                        )
+                    }
+                }
+
+                // Brief velocity debounce so fast flings past 15+ posts don't waste data on skipped posts
+                kotlinx.coroutines.delay(45L)
+
+                // Priority 2: 3..4 items toward viewport -> warm THUMBNAIL only (starts strictly at 4th post!)
+                for (i in windowStart..windowEnd) {
+                    val distance = when {
+                        i in firstVisible..lastVisible -> 0
+                        i < firstVisible -> firstVisible - i
+                        else -> i - lastVisible
+                    }
+                    if (distance in 3..4) {
+                        com.unera.social.data.FeatheredMediaCache.prefetchPostForTier(
+                            context = feedContext,
+                            post = feedPosts[i],
+                            tier = com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                        )
                     }
                 }
             }
@@ -506,8 +636,12 @@ fun FeedScreen(
                 }
             }
 
-            // 3. Posts with Interleaved Widgets
-            itemsIndexed(feedPosts, key = { index, post -> "post_${post.id}_$index" }) { index, rawPost ->
+            // 3. Posts with Interleaved Widgets (stable type+id keys for zero-jitter scrolling)
+            itemsIndexed(
+                items = feedPosts,
+                key = { _, post -> "post_${post.postType}_${post.id}" },
+                contentType = { _, post -> post.postType }
+            ) { index, rawPost ->
                 val post = remember(rawPost, allUsers) {
                     val uId = if (rawPost.userId > 0L) rawPost.userId else rawPost.author.id
                     val matchedUser = allUsers.find { it.id == uId }
@@ -549,10 +683,31 @@ fun FeedScreen(
                         post.postType == "product_share" || post.postType == "event_share" ||
                         post.postType == "song_share" || post.postType == "story_share"
 
-                val itemKey = "post_${post.id}_$index"
+                val itemKey = "post_${post.postType}_${post.id}"
                 val isItemVisible by remember(listState, itemKey) {
                     derivedStateOf {
                         listState.layoutInfo.visibleItemsInfo.any { it.key == itemKey }
+                    }
+                }
+                val itemMediaTier by remember(index, visiblePostRange) {
+                    derivedStateOf {
+                        val (firstVis, lastVis) = visiblePostRange
+                        if (lastVis < firstVis) {
+                            if (index <= 2) com.unera.social.data.FeedMediaTier.FEED
+                            else if (index <= 4) com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                            else com.unera.social.data.FeedMediaTier.NONE
+                        } else {
+                            val distance = when {
+                                index in firstVis..lastVis -> 0
+                                index < firstVis -> firstVis - index
+                                else -> index - lastVis
+                            }
+                            when {
+                                distance <= 2 -> com.unera.social.data.FeedMediaTier.FEED
+                                distance <= 4 -> com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                                else -> com.unera.social.data.FeedMediaTier.NONE
+                            }
+                        }
                     }
                 }
 
@@ -563,6 +718,7 @@ fun FeedScreen(
                     currentUser = currentUser,
                     isFollowing = post.author.isFollowing,
                     isVisible = isItemVisible,
+                    mediaTier = itemMediaTier,
                     onFollowToggle = {
                         if (isGuest) {
                             onRequestAuth()
@@ -652,6 +808,7 @@ fun FeedScreen(
                         products = rankedMarketProducts,
                         currentUser = currentUser,
                         offset = marketOffset,
+                        mediaTier = itemMediaTier,
                         onViewProduct = { prod ->
                             onOpenProduct?.invoke(prod) ?: marketplaceContext.onViewProduct(prod.id)
                         },
@@ -670,17 +827,18 @@ fun FeedScreen(
                 // Interleaved Widget 1: People You May Know
                 val effectivePymk = if (peopleYouMayKnow.isNotEmpty()) peopleYouMayKnow else allUsers.filter { it.id != currentUser.id }
                 val pymkInsertIndex1 = when {
-                    posts.size < 6 -> if (posts.isNotEmpty()) (posts.size - 1).coerceAtMost(1) else -1
-                    posts.size <= 10 -> posts.size - 1
+                    stablePosts.size < 6 -> if (stablePosts.isNotEmpty()) (stablePosts.size - 1).coerceAtMost(1) else -1
+                    stablePosts.size <= 10 -> stablePosts.size - 1
                     else -> 7
                 }
-                val pymkInsertIndex2 = if (posts.size >= 22) 21 else -1
+                val pymkInsertIndex2 = if (stablePosts.size >= 22) 21 else -1
 
                 if ((index == pymkInsertIndex1 || index == pymkInsertIndex2) && effectivePymk.isNotEmpty()) {
                     PeopleYouMayKnowSection(
                         currentUser = currentUser,
                         allUsers = effectivePymk,
                         followStates = emptyMap(),
+                        mediaTier = itemMediaTier,
                         onFollowToggle = { uid ->
                             if (isGuest) {
                                 onRequestAuth()
@@ -706,6 +864,7 @@ fun FeedScreen(
                     GroupsYouMayJoinSection(
                         groups = unjoinedGroups,
                         joinedStates = groupJoinedStates,
+                        mediaTier = itemMediaTier,
                         onJoinToggle = { gid ->
                             if (isGuest) {
                                 onRequestAuth()
@@ -771,6 +930,53 @@ fun FeedScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Zero-Jolt Floating "New posts" Pill (appears only when new mixed posts arrive while scrolled down)
+        AnimatedVisibility(
+            visible = pendingFreshPosts != null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+        ) {
+            Surface(
+                onClick = {
+                    val freshList = pendingFreshPosts
+                    if (freshList != null) {
+                        stablePosts = freshList
+                        pendingFreshPosts = null
+                        feedScope.launch {
+                            listState.animateScrollToItem(0)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF1877F2),
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("feed_new_posts_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Scroll to new posts",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "New posts",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -1096,11 +1302,96 @@ fun StoriesSection(
     onStoryClick: (Story) -> Unit,
     onAddStoryClick: () -> Unit
 ) {
+    val storyContext = LocalContext.current
+    val storyRowState = androidx.compose.foundation.lazy.rememberLazyListState()
     val groupedStories = remember(stories, currentUser.id) {
         groupStoriesByAuthor(stories, currentUser.id)
     }
 
+    // 6-by-6 Infinite Scroll Pagination:
+    // Start with the first 6 grouped story cards, automatically appending +6 as the user scrolls near the end.
+    var visibleBatchCount by remember { mutableStateOf(6) }
+    val displayedGroups = remember(groupedStories, visibleBatchCount) {
+        groupedStories.take(visibleBatchCount.coerceAtLeast(6))
+    }
+
+    val storyIndexByKey = remember(displayedGroups) {
+        buildMap(displayedGroups.size) {
+            displayedGroups.forEachIndexed { idx, grp ->
+                put("story_${grp.authorKey}", idx)
+            }
+        }
+    }
+
+    // Track currently visible story group indices in the horizontal tray
+    val visibleStoryRange by remember(storyRowState, displayedGroups.size, storyIndexByKey) {
+        derivedStateOf {
+            if (displayedGroups.isEmpty()) return@derivedStateOf 0 to -1
+            val indices = storyRowState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val k = info.key as? String ?: return@mapNotNull null
+                storyIndexByKey[k]
+            }
+            if (indices.isNotEmpty()) {
+                indices.min() to indices.max()
+            } else {
+                val approx = (storyRowState.firstVisibleItemIndex - 1).coerceIn(0, displayedGroups.lastIndex)
+                approx to (approx + 3).coerceAtMost(displayedGroups.lastIndex)
+            }
+        }
+    }
+
+    // Infinite scroll trigger: append +6 story groups whenever user nears the end of the current batch
+    LaunchedEffect(visibleStoryRange, groupedStories.size, visibleBatchCount) {
+        val (_, lastVisible) = visibleStoryRange
+        if (lastVisible >= 0 && lastVisible >= displayedGroups.lastIndex - 2 && visibleBatchCount < groupedStories.size) {
+            visibleBatchCount = (visibleBatchCount + 6).coerceAtMost(groupedStories.size)
+        }
+    }
+
+    // Smart 6-by-6 Windowed Prefetcher (strictly 0 KB for unseen stories beyond next 6!):
+    // - Visible + scrolling-into-view (firstVis .. lastVis + 2): upgrade seamlessly to crisp FEED image
+    // - Next 6 stories ahead (while on first 6, warm thumbs of stories 6..11; next batch warm 12..17, etc.): THUMB_ONLY
+    // - Everything beyond next 6: strictly 0 KB downloaded!
+    LaunchedEffect(storyRowState, groupedStories, visibleBatchCount) {
+        snapshotFlow { visibleStoryRange }
+            .collectLatest { (firstVisible, lastVisible) ->
+                if (groupedStories.isEmpty() || lastVisible < firstVisible) return@collectLatest
+
+                // Priority 1: Visible & immediately incoming stories -> crisp FEED image ready in RAM
+                val feedStart = (firstVisible - 1).coerceAtLeast(0)
+                val feedEnd = (lastVisible + 2).coerceAtMost(groupedStories.lastIndex)
+                for (i in feedStart..feedEnd) {
+                    com.unera.social.data.FeatheredMediaCache.prefetchStoryForTier(
+                        context = storyContext,
+                        story = groupedStories[i].coverStory,
+                        tier = com.unera.social.data.FeedMediaTier.FEED
+                    )
+                }
+
+                // Velocity debounce so fast flings don't waste data on skipped batches
+                kotlinx.coroutines.delay(45L)
+
+                // Priority 2: Next 6 stories ahead -> THUMB_ONLY (while user is on first 6, next 6 thumbs are pre-warmed!)
+                val currentBatchIndex = firstVisible / 6
+                val nextBatchEnd = ((currentBatchIndex + 2) * 6 - 1).coerceAtMost(groupedStories.lastIndex)
+                val thumbStart = (feedEnd + 1).coerceAtLeast(0)
+                val thumbEnd = maxOf(lastVisible + 6, nextBatchEnd)
+                    .coerceAtMost(lastVisible + 6)
+                    .coerceAtMost(groupedStories.lastIndex)
+                if (thumbStart <= thumbEnd) {
+                    for (i in thumbStart..thumbEnd) {
+                        com.unera.social.data.FeatheredMediaCache.prefetchStoryForTier(
+                            context = storyContext,
+                            story = groupedStories[i].coverStory,
+                            tier = com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                        )
+                    }
+                }
+            }
+    }
+
     LazyRow(
+        state = storyRowState,
         modifier = Modifier
             .fillMaxWidth()
             .background(AppColors.bgCard)
@@ -1110,7 +1401,7 @@ fun StoriesSection(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Create Story Card (112x190dp)
-        item(key = "create_story_card") {
+        item(key = "create_story_card", contentType = "create_story") {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
@@ -1122,14 +1413,13 @@ fun StoriesSection(
                     .testTag("add_story_btn")
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    val hasValidUserAvatar = currentUser.profileImageUrl.isNotBlank() &&
-                        currentUser.profileImageUrl != "null" &&
-                        currentUser.profileImageUrl != "undefined"
+                    val hasValidUserAvatar = com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(currentUser.profileImageUrl)
                     if (hasValidUserAvatar) {
-                        AsyncImage(
-                            model = currentUser.profileImageUrl,
+                        SeamlessImage(
+                            url = currentUser.profileImageUrl,
                             contentDescription = "Create Story",
                             contentScale = ContentScale.Crop,
+                            loadTier = com.unera.social.data.FeedMediaTier.FEED,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .fillMaxHeight(0.72f)
@@ -1204,10 +1494,29 @@ fun StoriesSection(
             }
         }
 
-        // Grouped Story Cards (one unified card per author, Facebook style)
-        items(groupedStories, key = { it.authorKey }) { group ->
+        // Grouped Story Cards (one unified card per author, 6-by-6 infinite scroll with windowed thumb->feed loading)
+        itemsIndexed(
+            items = displayedGroups,
+            key = { _, grp -> "story_${grp.authorKey}" },
+            contentType = { _, _ -> "story_card" }
+        ) { index, group ->
             val story = group.coverStory
             val isMyStoryGroup = currentUser.id > 0L && group.author.id == currentUser.id
+
+            val (firstVis, lastVis) = visibleStoryRange
+            val distanceFromViewport = when {
+                lastVis < firstVis -> if (index <= 3) 0 else if (index <= 9) 4 else 10
+                index in firstVis..lastVis -> 0
+                index < firstVis -> firstVis - index
+                else -> index - lastVis
+            }
+            // Visible + next 2 -> crisp FEED | Next 6 ahead -> THUMB_ONLY | Beyond next 6 -> strictly 0 KB (NONE)
+            val cardMediaTier = when {
+                distanceFromViewport <= 2 -> com.unera.social.data.FeedMediaTier.FEED
+                distanceFromViewport <= 6 -> com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                else -> com.unera.social.data.FeedMediaTier.NONE
+            }
+
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
@@ -1227,7 +1536,7 @@ fun StoriesSection(
                             StoryBackgroundLayer(
                                 backgroundStyle = story.backgroundStyle,
                                 modifier = Modifier.matchParentSize(),
-                                isVisible = true,
+                                isVisible = cardMediaTier != com.unera.social.data.FeedMediaTier.NONE,
                                 useThumbnailOnly = true
                             )
                             Box(
@@ -1248,13 +1557,38 @@ fun StoriesSection(
                                 )
                             }
                         }
-                    } else {
-                        AsyncImage(
-                            model = story.mediaUrl,
+                    } else if (com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(story.mediaUrl)) {
+                        SeamlessImage(
+                            urls = ImageVersions(
+                                original = story.mediaUrl,
+                                high = story.mediaUrl,
+                                medium = story.mediaUrl,
+                                low = story.thumbnailUrl
+                            ),
                             contentDescription = group.author.name,
                             contentScale = ContentScale.Crop,
+                            loadTier = cardMediaTier,
                             modifier = Modifier.fillMaxSize()
                         )
+                    } else {
+                        // Video story with no image poster: 0 KB video download in tray!
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xFF1B2432), Color(0xFF0E131A))
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayCircleOutline,
+                                contentDescription = "Video story",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
                     }
 
                     // Dark vignette overlay
@@ -1272,11 +1606,12 @@ fun StoriesSection(
                             )
                     )
 
-                    // Top-left author avatar with segmented story ring
+                    // Top-left author avatar with segmented story ring (strictly 0 KB when NONE)
                     StoryGroupAvatarRing(
                         author = group.author,
                         stories = group.stories,
                         size = 40.dp,
+                        allowAvatarDownload = cardMediaTier != com.unera.social.data.FeedMediaTier.NONE,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
@@ -1363,6 +1698,7 @@ fun WebPostCard(
     onRsvpEvent: ((Long, String, String) -> Unit)? = null,
     hideCommentPreview: Boolean = false,
     isVisible: Boolean = true,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     modifier: Modifier = Modifier
 ) {
     var showReactionDock by remember { mutableStateOf(false) }
@@ -1397,9 +1733,9 @@ fun WebPostCard(
         mutableStateOf(CommentsCache.getPreviewCommentSync(post))
     }
 
-    // 3: If not cached and commentsCount > 0, fetch asynchronously
-    LaunchedEffect(post.id, post.commentsCount) {
-        if (!hideCommentPreview && previewComment == null && post.commentsCount > 0) {
+    // 3: If not cached and commentsCount > 0, fetch asynchronously ONLY when card is visible (saves DB hits!)
+    LaunchedEffect(post.id, post.commentsCount, isVisible) {
+        if (isVisible && !hideCommentPreview && previewComment == null && post.commentsCount > 0) {
             val fetched = CommentsCache.ensurePreviewComment(post, currentUser.id)
             if (fetched != null) {
                 previewComment = fetched
@@ -1445,7 +1781,8 @@ fun WebPostCard(
                     .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Avatar with group sub-icon, shared post dual avatar, or regular
+                // Strict 0 KB gate on avatars when post is > 4 items from viewport
+                val allowAvatarDownload = mediaTier != com.unera.social.data.FeedMediaTier.NONE
                 if (post.sharedPost != null) {
                     Box(
                         modifier = Modifier.size(46.dp)
@@ -1453,7 +1790,7 @@ fun WebPostCard(
                         FeatheredAvatar(
                             name = post.author.name,
                             username = post.author.username,
-                            imageUrl = post.author.profileImageUrl,
+                            imageUrl = if (allowAvatarDownload) post.author.profileImageUrl else "",
                             size = 36.dp,
                             borderWidth = 1.dp,
                             fontSize = 14.sp,
@@ -1464,7 +1801,7 @@ fun WebPostCard(
                         FeatheredAvatar(
                             name = post.sharedPost.author.name,
                             username = post.sharedPost.author.username,
-                            imageUrl = post.sharedPost.author.profileImageUrl,
+                            imageUrl = if (allowAvatarDownload) post.sharedPost.author.profileImageUrl else "",
                             size = 22.dp,
                             borderWidth = 1.5.dp,
                             fontSize = 8.sp,
@@ -1479,9 +1816,13 @@ fun WebPostCard(
                             .size(44.dp)
                             .clickable { post.groupId?.let { onOpenGroup(it) } }
                     ) {
-                        if (!post.groupImageUrl.isNullOrBlank()) {
+                        if (allowAvatarDownload && !post.groupImageUrl.isNullOrBlank()) {
+                            val groupAvatarCtx = LocalContext.current
+                            val groupAvatarReq = remember(post.groupImageUrl) {
+                                com.unera.social.data.FeatheredMediaCache.buildAvatarRequest(groupAvatarCtx, post.groupImageUrl)
+                            }
                             AsyncImage(
-                                model = post.groupImageUrl,
+                                model = groupAvatarReq,
                                 contentDescription = post.groupName ?: "Group",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -1512,7 +1853,7 @@ fun WebPostCard(
                         FeatheredAvatar(
                             name = post.author.name,
                             username = post.author.username,
-                            imageUrl = post.author.profileImageUrl,
+                            imageUrl = if (allowAvatarDownload) post.author.profileImageUrl else "",
                             size = 22.dp,
                             borderWidth = 2.dp,
                             fontSize = 9.sp,
@@ -1525,7 +1866,7 @@ fun WebPostCard(
                     FeatheredAvatar(
                         name = post.author.name,
                         username = post.author.username,
-                        imageUrl = post.author.profileImageUrl,
+                        imageUrl = if (allowAvatarDownload) post.author.profileImageUrl else "",
                         size = 42.dp,
                         borderWidth = 1.dp,
                         fontSize = 16.sp,
@@ -1682,8 +2023,14 @@ fun WebPostCard(
                                         .clickable { post.groupId?.let { onOpenGroup(it) } }
                                 )
                             } else {
+                                val matchedAuthor = remember(post.author.id, post.userId, allUsers) {
+                                    val uid = if (post.userId > 0L) post.userId else post.author.id
+                                    if (uid > 0L) allUsers.firstOrNull { it.id == uid } else null
+                                }
                                 val authorDisplayName = post.author.name.takeIf { it.isNotBlank() && !it.startsWith("User") }
+                                    ?: matchedAuthor?.name?.takeIf { it.isNotBlank() && !it.startsWith("User") }
                                     ?: post.author.username.takeIf { it.isNotBlank() && !it.startsWith("@user") }?.removePrefix("@")
+                                    ?: matchedAuthor?.username?.takeIf { it.isNotBlank() && !it.startsWith("@user") }?.removePrefix("@")
                                     ?: post.author.name.ifBlank { "Feathered User" }
                                 Text(
                                     text = authorDisplayName,
@@ -1959,6 +2306,7 @@ fun WebPostCard(
                     )
                     ProductPostCard(
                         product = prod,
+                        mediaTier = mediaTier,
                         onViewProduct = { onOpenProduct(prod) }
                     )
                 } else if (sharedPost.event != null || sharedPost.postType == "event") {
@@ -1976,6 +2324,7 @@ fun WebPostCard(
                         currentUser = currentUser,
                         onRequestAuth = onRequestAuth,
                         onRsvp = onRsvpEvent,
+                        mediaTier = mediaTier,
                         onEventClick = { onOpenEvent(ev) }
                     )
                 } else if (sharedPost.song != null || sharedPost.postType == "music" || sharedPost.postType == "song") {
@@ -1988,6 +2337,7 @@ fun WebPostCard(
                     )
                     MusicPostCard(
                         song = s,
+                        mediaTier = mediaTier,
                         onPlay = { onPlayMusic(s) }
                     )
                 } else if (sharedPost.story != null || sharedPost.postType == "story") {
@@ -2003,6 +2353,7 @@ fun WebPostCard(
                     FeedStoryCard(
                         story = storyItem,
                         post = sharedPost,
+                        mediaTier = mediaTier,
                         onStoryClick = { onStoryClick?.invoke(storyItem) }
                     )
                 }
@@ -2012,6 +2363,7 @@ fun WebPostCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     FeedVideoPostThumbnail(
                         post = sharedPost,
+                        mediaTier = mediaTier,
                         onClick = {
                             onOpenVideo?.invoke(sharedPost)
                         },
@@ -2040,6 +2392,7 @@ fun WebPostCard(
                     ) {
                         com.unera.social.ui.components.MediaGrid(
                             media = sharedMediaItems,
+                            mediaTier = mediaTier,
                             onImageClick = { idx -> onOpenGallery(sharedMediaList, idx) }
                         )
                     }
@@ -2096,6 +2449,7 @@ fun WebPostCard(
                 if (post.product != null) {
                     ProductPostCard(
                         product = post.product,
+                        mediaTier = mediaTier,
                         onViewProduct = { onOpenProduct(post.product) }
                     )
                 }
@@ -2107,6 +2461,7 @@ fun WebPostCard(
                         currentUser = currentUser,
                         onRequestAuth = onRequestAuth,
                         onRsvp = onRsvpEvent,
+                        mediaTier = mediaTier,
                         onEventClick = { onOpenEvent(post.event) }
                     )
                 }
@@ -2115,6 +2470,7 @@ fun WebPostCard(
                 if (post.song != null) {
                     MusicPostCard(
                         song = post.song,
+                        mediaTier = mediaTier,
                         onPlay = { onPlayMusic(post.song) }
                     )
                 }
@@ -2133,6 +2489,7 @@ fun WebPostCard(
                     FeedStoryCard(
                         story = storyItem,
                         post = post,
+                        mediaTier = mediaTier,
                         onStoryClick = { onStoryClick?.invoke(storyItem) }
                     )
                 }
@@ -2151,6 +2508,7 @@ fun WebPostCard(
                         Spacer(modifier = Modifier.height(6.dp))
                         FeedVideoPostThumbnail(
                             post = post,
+                            mediaTier = mediaTier,
                             onClick = {
                                 onOpenVideo?.invoke(post)
                             }
@@ -2178,6 +2536,7 @@ fun WebPostCard(
                         ) {
                             com.unera.social.ui.components.MediaGrid(
                                 media = postMediaItems,
+                                mediaTier = mediaTier,
                                 onImageClick = { idx -> onOpenGallery(mediaList, idx) }
                             )
                         }
@@ -2389,7 +2748,7 @@ fun WebPostCard(
                 ) {
                     FeatheredAvatar(
                         name = previewAuthor.name,
-                        imageUrl = previewAuthor.profileImageUrl,
+                        imageUrl = if (mediaTier != com.unera.social.data.FeedMediaTier.NONE) previewAuthor.profileImageUrl else "",
                         username = previewAuthor.username,
                         size = 38.dp
                     )
@@ -2523,6 +2882,7 @@ fun EventPostCard(
     currentUser: User? = null,
     onRequestAuth: () -> Unit = {},
     onRsvp: ((Long, String, String) -> Unit)? = null,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onEventClick: () -> Unit
 ) {
     val initialStatus = remember(event.userRsvpStatus, event.isGoing, event.isInterested) {
@@ -2634,10 +2994,11 @@ fun EventPostCard(
                     .fillMaxWidth()
                     .height(220.dp)
             ) {
-                AsyncImage(
-                    model = event.imageUrl,
+                com.unera.social.ui.components.SeamlessImage(
+                    url = event.imageUrl,
                     contentDescription = event.title,
                     contentScale = ContentScale.Crop,
+                    loadTier = mediaTier,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -2752,6 +3113,7 @@ fun EventPostCard(
 @Composable
 fun ProductPostCard(
     product: Product,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onViewProduct: (() -> Unit)? = null
 ) {
     val marketplaceContext = LocalMarketplaceContext.current
@@ -2778,10 +3140,11 @@ fun ProductPostCard(
             .clickable(onClick = handleViewProduct)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Product Media Grid (1, 2, 3, 4, 5+ images matching web Feeds.tsx)
+            // Product Media Grid (strictly honors mediaTier: 0 KB beyond 4th post!)
             if (productImages.isNotEmpty()) {
                 MediaGrid(
                     images = productImages,
+                    mediaTier = mediaTier,
                     onImageClick = { handleViewProduct() }
                 )
             }
@@ -2882,6 +3245,7 @@ fun SuggestedProductsWidget(
     onViewProduct: (Product) -> Unit,
     onSeeAll: () -> Unit,
     offset: Int = 0,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     modifier: Modifier = Modifier
 ) {
     val suggested = remember(products, currentUser.id, offset) {
@@ -2959,10 +3323,11 @@ fun SuggestedProductsWidget(
                                     .border(1.dp, AppColors.border, RoundedCornerShape(8.dp))
                             ) {
                                 if (prodImg.isNotBlank()) {
-                                    AsyncImage(
-                                        model = prodImg,
+                                    com.unera.social.ui.components.SeamlessImage(
+                                        url = prodImg,
                                         contentDescription = prod.title,
                                         contentScale = ContentScale.Crop,
+                                        loadTier = mediaTier,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -3149,6 +3514,7 @@ fun JobPostingCard(
 @Composable
 fun MusicPostCard(
     song: Song,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onPlay: () -> Unit
 ) {
     Card(
@@ -3167,10 +3533,11 @@ fun MusicPostCard(
                     .clickable(onClick = onPlay),
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = song.cover.ifBlank { "https://media.featheredsocial.site/task_01kftb3024ed7bm84gy6j485fh_1769336848_img_0.webp" },
+                com.unera.social.ui.components.SeamlessImage(
+                    url = song.cover.ifBlank { "https://media.featheredsocial.site/task_01kftb3024ed7bm84gy6j485fh_1769336848_img_0.webp" },
                     contentDescription = song.title,
                     contentScale = ContentScale.Crop,
+                    loadTier = mediaTier,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -3236,6 +3603,7 @@ fun MusicPostCard(
 fun FeedStoryCard(
     story: Story,
     post: Post,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onStoryClick: () -> Unit
 ) {
     Card(
@@ -3265,10 +3633,14 @@ fun FeedStoryCard(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp)
                     )
                 } else {
-                    AsyncImage(
-                        model = story.mediaUrl.ifBlank { post.mediaUrl },
+                    val safeStoryImage = story.mediaUrl.ifBlank { post.mediaUrl.orEmpty() }
+                        .takeIf { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) }
+                        .orEmpty()
+                    com.unera.social.ui.components.SeamlessImage(
+                        url = safeStoryImage,
                         contentDescription = "Story Media",
                         contentScale = ContentScale.Crop,
+                        loadTier = mediaTier,
                         modifier = Modifier.fillMaxSize()
                     )
                     Box(
@@ -4087,6 +4459,7 @@ fun PeopleYouMayKnowSection(
     currentUser: User,
     allUsers: List<User>,
     followStates: Map<Long, Boolean> = emptyMap(),
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onFollowToggle: (Long) -> Unit,
     onDismiss: ((Long) -> Unit)? = null,
     onUserClick: (User) -> Unit
@@ -4136,10 +4509,11 @@ fun PeopleYouMayKnowSection(
                                 .fillMaxWidth()
                                 .height(150.dp)
                         ) {
-                            AsyncImage(
-                                model = user.profileImageUrl,
+                            com.unera.social.ui.components.SeamlessImage(
+                                url = user.profileImageUrl,
                                 contentDescription = user.name,
                                 contentScale = ContentScale.Crop,
+                                loadTier = mediaTier,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clickable { onUserClick(user) }
@@ -4238,6 +4612,7 @@ fun PeopleYouMayKnowSection(
 fun GroupsYouMayJoinSection(
     groups: List<Group>,
     joinedStates: Map<Long, Boolean>,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onJoinToggle: (Long) -> Unit,
     onGroupClick: (Long) -> Unit
 ) {
@@ -4288,10 +4663,11 @@ fun GroupsYouMayJoinSection(
                                 .clickable { onGroupClick(group.id) }
                         ) {
                             if (group.coverImageUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = group.coverImageUrl,
+                                com.unera.social.ui.components.SeamlessImage(
+                                    url = group.coverImageUrl,
                                     contentDescription = group.name,
                                     contentScale = ContentScale.Crop,
+                                    loadTier = mediaTier,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {

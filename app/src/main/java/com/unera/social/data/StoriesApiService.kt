@@ -17,12 +17,58 @@ object StoriesApiService {
     private const val BASE_URL = "https://featheredsocial.site"
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
+    private fun parseStoriesJsonText(responseText: String, viewerId: Long): List<Story> {
+        val result = mutableListOf<Story>()
+        val trimmed = responseText.trim()
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseStoryJson(obj, viewerId)?.let { result.add(it) }
+            }
+        } else if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            val arr = root.optJSONArray("stories") ?: root.optJSONArray("data")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseStoryJson(obj, viewerId)?.let { result.add(it) }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Instant cold-start hydration of stories from persistent disk cache (0 KB network, 0 DB hits).
+     */
+    suspend fun loadCachedStories(viewerId: Long): List<Story> = withContext(Dispatchers.IO) {
+        val key = FeedDiskCache.storiesKey(viewerId)
+        val cached = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
+        try {
+            parseStoriesJsonText(cached.rawJson, viewerId)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /**
      * 1. GET /api/stories?viewerId={meId}
-     * List all active stories for viewer
+     * Persistent disk-cached story stream with TTL freshness & ETag/304 conditional validation
+     * so unchanged stories are never re-requested from the database.
      */
-    suspend fun fetchStories(viewerId: Long): List<Story> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<Story>()
+    suspend fun fetchStories(viewerId: Long, forceRefresh: Boolean = false): List<Story> = withContext(Dispatchers.IO) {
+        val cacheKey = FeedDiskCache.storiesKey(viewerId)
+        val cachedPayload = FeedDiskCache.readStreamSync(cacheKey)
+        val cachedStories = cachedPayload?.let {
+            try { parseStoriesJsonText(it.rawJson, viewerId) } catch (_: Exception) { emptyList() }
+        } ?: emptyList()
+
+        // Fresh disk cache hit: 0 DB queries, 0 KB network transfer!
+        if (!forceRefresh && cachedStories.isNotEmpty() && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.FEED_FRESH_TTL_MS)) {
+            return@withContext cachedStories
+        }
+
         try {
             val url = URL("$BASE_URL/api/stories?viewerId=$viewerId")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -32,32 +78,44 @@ object StoriesApiService {
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("x-user-id", viewerId.toString())
+                if (!forceRefresh) {
+                    cachedPayload?.meta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    cachedPayload?.meta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && cachedStories.isNotEmpty()) {
+                FeedDiskCache.touchStreamNotModified(
+                    key = cacheKey,
+                    etag = conn.getHeaderField("ETag"),
+                    lastModified = conn.getHeaderField("Last-Modified")
+                )
+                conn.disconnect()
+                return@withContext cachedStories
+            }
+
+            if (code in 200..299) {
                 val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseStoryJson(obj, viewerId)?.let { result.add(it) }
-                    }
-                } else if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val arr = root.optJSONArray("stories") ?: root.optJSONArray("data")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            parseStoryJson(obj, viewerId)?.let { result.add(it) }
-                        }
-                    }
+                val etag = conn.getHeaderField("ETag")
+                val lastMod = conn.getHeaderField("Last-Modified")
+                conn.disconnect()
+                val parsed = parseStoriesJsonText(responseText, viewerId)
+                if (responseText.isNotBlank()) {
+                    FeedDiskCache.saveRawStreamSync(
+                        key = cacheKey,
+                        rawJson = responseText,
+                        etag = etag,
+                        lastModified = lastMod
+                    )
                 }
+                return@withContext parsed
             }
             conn.disconnect()
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        result
+        cachedStories
     }
 
     /**
@@ -150,33 +208,44 @@ object StoriesApiService {
     }
 
     /**
-     * 3. DELETE /api/stories/{storyId}
-     * Delete own story
+     * 3. DELETE /api/stories/{storyId}?user_id={userId}
+     * Hard delete own story (owner only: story.user_id === user_id).
+     * Passes ?user_id= query param (primary backend lookup) plus x-user-id and optional Bearer token.
      */
-    suspend fun deleteStory(storyId: Long, userId: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteStoryWithResult(
+        storyId: Long,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (storyId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid story id")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 400, "user_id is required")
+        var conn: HttpURLConnection? = null
         try {
             val url = URL("$BASE_URL/api/stories/$storyId?user_id=$userId")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
-                doOutput = true
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connectTimeout = 10000
+                readTimeout = 12000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
-
-            val payload = JSONObject().apply { put("user_id", userId) }
-            OutputStreamWriter(conn.outputStream).use { it.write(payload.toString()) }
-
             val code = conn.responseCode
-            conn.disconnect()
-            return@withContext code in 200..299
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete story")
         } catch (e: Exception) {
-            e.printStackTrace()
-            return@withContext false
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting story")
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    suspend fun deleteStory(storyId: Long, userId: Long, token: String? = null): Boolean {
+        return deleteStoryWithResult(storyId, userId, token).success
     }
 
     /**
@@ -823,6 +892,25 @@ object StoriesApiService {
             mediaUrls.add(mediaUrl)
         }
 
+        // Extract optional server-generated thumbnail variant (media_meta[0].thumb / thumbnail_url / thumb)
+        var parsedThumb: String? = obj.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("thumb_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("thumb").takeIf { it.isNotBlank() && it != "null" }
+        if (parsedThumb == null) {
+            val metaRaw = obj.opt("media_meta")
+            val metaArr = when (metaRaw) {
+                is JSONArray -> metaRaw
+                is String -> if (metaRaw.trim().startsWith("[")) runCatching { JSONArray(metaRaw) }.getOrNull() else null
+                else -> null
+            }
+            val firstMeta = metaArr?.optJSONObject(0)
+            if (firstMeta != null) {
+                parsedThumb = firstMeta.optString("thumb").takeIf { it.isNotBlank() && it != "null" }
+                    ?: firstMeta.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+                    ?: firstMeta.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" }
+            }
+        }
+
         return Story(
             id = id,
             author = finalUser,
@@ -845,7 +933,8 @@ object StoriesApiService {
             musicEnd = musicEnd,
             musicDuration = musicDuration,
             effectId = effectId,
-            mediaUrls = mediaUrls
+            mediaUrls = mediaUrls,
+            thumbnailUrl = parsedThumb
         )
     }
 

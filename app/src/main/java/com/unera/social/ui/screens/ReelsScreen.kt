@@ -689,9 +689,9 @@ private fun FacebookVideoItemView(
         }
     }
 
-    // ExoPlayer creation & management
+    // ExoPlayer creation & management (uses permanent SimpleCache so replayed videos cost 0 KB)
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
+        com.unera.social.data.FeatheredMediaCache.buildCachedExoPlayer(context).apply {
             repeatMode = Player.REPEAT_MODE_ALL
             volume = if (isMuted) 0f else 1f
         }

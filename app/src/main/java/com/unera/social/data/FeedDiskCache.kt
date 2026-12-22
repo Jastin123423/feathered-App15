@@ -1,0 +1,514 @@
+package com.unera.social.data
+
+import android.content.Context
+import android.util.Log
+import com.unera.social.model.Post
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * FeedDiskCache - Persistent, database-saving & data-saving cache for all 3 feed APIs:
+ *   1. Logged-in mixed feed  : `/api/feeds`         -> key "feeds_u<userId>"
+ *   2. Guest mixed feed      : `/api/posts`         -> key "posts_guest"
+ *   3. User profile timeline : `/api/posts/by-user` -> key "user_posts_<userId>"
+ *
+ * Architecture (Facebook-style Normalized Stream + Entity Cache):
+ * - Stores raw server JSON + ETag / Last-Modified + timestamp in persistent `filesDir/feathered_data_cache/`
+ *   so cold starts and tab switches render immediately with 0 DB queries and 0 KB network usage.
+ * - Preserves exact server content mixing order from `feeds.ts` / `posts.ts` whenever fresh data arrives.
+ * - Tracks local deletions (`deletedPostIds`) and content edits (`editedPostOverrides`) on disk so
+ *   edited/deleted posts update instantaneously across all cached streams and never resurface stale.
+ * - Supports TTL freshness + dirty invalidation so unchanged feeds are never re-fetched unnecessarily,
+ *   while changes (create, edit, delete, follow, pull-to-refresh) trigger clean revalidation.
+ */
+object FeedDiskCache {
+    private const val TAG = "FeedDiskCache"
+    private const val CACHE_DIR_NAME = "feathered_data_cache"
+    private const val META_SUFFIX = ".meta.json"
+    private const val BODY_SUFFIX = ".body.json"
+    private const val OVERRIDES_FILE = "local_post_overrides.json"
+
+    // Soft freshness windows: avoid redundant DB hits on tab switching / rapid re-entry
+    const val FEED_FRESH_TTL_MS = 4L * 60L * 1000L       // 4 minutes for mixed home feed
+    const val USER_POSTS_FRESH_TTL_MS = 5L * 60L * 1000L // 5 minutes for user profile posts
+
+    @Volatile
+    private var cacheDir: File? = null
+
+    data class CachedStreamMeta(
+        val key: String,
+        val savedAtMs: Long,
+        val etag: String? = null,
+        val lastModified: String? = null,
+        val dirty: Boolean = false
+    ) {
+        fun isFresh(ttlMs: Long): Boolean {
+            if (dirty) return false
+            return (System.currentTimeMillis() - savedAtMs) < ttlMs
+        }
+    }
+
+    data class CachedStreamPayload(
+        val meta: CachedStreamMeta,
+        val rawJson: String
+    )
+
+    data class LocalPostEdit(
+        val content: String? = null,
+        val mediaUrls: List<String>? = null,
+        val likesCount: Int? = null,
+        val isLiked: Boolean? = null,
+        val userReaction: String? = null,
+        val commentsCount: Int? = null,
+        val sharesCount: Int? = null,
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
+    // Fast in-memory mirrors for zero-disk-I/O reads during scrolling and reconciliation
+    private val parsedMemoryCache = ConcurrentHashMap<String, List<Post>>()
+    private val metaMemoryCache = ConcurrentHashMap<String, CachedStreamMeta>()
+    private val deletedPostIds = ConcurrentHashMap.newKeySet<Long>()
+    private val localEdits = ConcurrentHashMap<Long, LocalPostEdit>()
+
+    fun feedKey(userId: Long): String = "feeds_u$userId"
+    fun guestPostsKey(): String = "posts_guest"
+    fun userPostsKey(userId: Long): String = "user_posts_$userId"
+    fun eventsKey(userId: Long?): String = if (userId != null && userId > 0L) "events_u$userId" else "events_guest"
+    fun storiesKey(viewerId: Long): String = if (viewerId > 0L) "stories_u$viewerId" else "stories_guest"
+    fun productsKey(): String = "products_live"
+
+    fun init(context: Context) {
+        if (cacheDir != null) return
+        synchronized(this) {
+            if (cacheDir == null) {
+                val dir = File(context.applicationContext.filesDir, CACHE_DIR_NAME).apply {
+                    if (!exists()) mkdirs()
+                }
+                cacheDir = dir
+                loadOverridesFromDiskLocked(dir)
+            }
+        }
+    }
+
+    private fun ensureDir(): File? = cacheDir
+
+    private fun safeFileName(key: String): String =
+        key.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+    fun getMeta(key: String): CachedStreamMeta? {
+        metaMemoryCache[key]?.let { return it }
+        val dir = ensureDir() ?: return null
+        val metaFile = File(dir, "${safeFileName(key)}$META_SUFFIX")
+        if (!metaFile.exists()) return null
+        return try {
+            val obj = JSONObject(metaFile.readText())
+            CachedStreamMeta(
+                key = key,
+                savedAtMs = obj.optLong("savedAtMs", 0L),
+                etag = obj.optString("etag").takeIf { it.isNotBlank() },
+                lastModified = obj.optString("lastModified").takeIf { it.isNotBlank() },
+                dirty = obj.optBoolean("dirty", false)
+            ).also { metaMemoryCache[key] = it }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read meta for $key: ${e.message}")
+            null
+        }
+    }
+
+    fun isFresh(key: String, ttlMs: Long = FEED_FRESH_TTL_MS): Boolean {
+        val meta = getMeta(key) ?: return false
+        return meta.isFresh(ttlMs)
+    }
+
+    fun getMemoryPosts(key: String): List<Post>? {
+        val list = parsedMemoryCache[key] ?: return null
+        return applyLocalOverrides(list)
+    }
+
+    fun putMemoryPosts(key: String, posts: List<Post>) {
+        parsedMemoryCache[key] = applyLocalOverrides(posts)
+    }
+
+    /**
+     * Reads cached raw JSON from disk (non-blocking IO recommended).
+     */
+    fun readStreamSync(key: String): CachedStreamPayload? {
+        val dir = ensureDir() ?: return null
+        val bodyFile = File(dir, "${safeFileName(key)}$BODY_SUFFIX")
+        if (!bodyFile.exists()) return null
+        val meta = getMeta(key) ?: CachedStreamMeta(key = key, savedAtMs = bodyFile.lastModified())
+        return try {
+            val raw = bodyFile.readText()
+            if (raw.isBlank()) null else CachedStreamPayload(meta = meta, rawJson = raw)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read body for $key: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun readStream(key: String): CachedStreamPayload? = withContext(Dispatchers.IO) {
+        readStreamSync(key)
+    }
+
+    /**
+     * Saves a fresh server response (raw JSON + HTTP validators) and parsed posts to disk & RAM.
+     * Preserves the exact mixed ordering returned by `/api/feeds` or `/api/posts`.
+     */
+    fun saveStreamSync(
+        key: String,
+        rawJson: String,
+        parsedPosts: List<Post>,
+        etag: String? = null,
+        lastModified: String? = null
+    ) {
+        val cleaned = applyLocalOverrides(parsedPosts)
+        parsedMemoryCache[key] = cleaned
+        val meta = CachedStreamMeta(
+            key = key,
+            savedAtMs = System.currentTimeMillis(),
+            etag = etag?.takeIf { it.isNotBlank() },
+            lastModified = lastModified?.takeIf { it.isNotBlank() },
+            dirty = false
+        )
+        metaMemoryCache[key] = meta
+
+        val dir = ensureDir() ?: return
+        try {
+            val base = safeFileName(key)
+            val bodyTmp = File(dir, "$base$BODY_SUFFIX.tmp")
+            val bodyFinal = File(dir, "$base$BODY_SUFFIX")
+            bodyTmp.writeText(rawJson)
+            bodyTmp.renameTo(bodyFinal)
+
+            val metaObj = JSONObject().apply {
+                put("savedAtMs", meta.savedAtMs)
+                if (!meta.etag.isNullOrBlank()) put("etag", meta.etag)
+                if (!meta.lastModified.isNullOrBlank()) put("lastModified", meta.lastModified)
+                put("dirty", false)
+            }
+            val metaTmp = File(dir, "$base$META_SUFFIX.tmp")
+            val metaFinal = File(dir, "$base$META_SUFFIX")
+            metaTmp.writeText(metaObj.toString())
+            metaTmp.renameTo(metaFinal)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist stream $key: ${e.message}")
+        }
+    }
+
+    /**
+     * Saves any raw JSON stream (e.g. `/api/events`) + HTTP ETag/Last-Modified validators to persistent disk.
+     */
+    fun saveRawStreamSync(
+        key: String,
+        rawJson: String,
+        etag: String? = null,
+        lastModified: String? = null
+    ) {
+        val meta = CachedStreamMeta(
+            key = key,
+            savedAtMs = System.currentTimeMillis(),
+            etag = etag?.takeIf { it.isNotBlank() },
+            lastModified = lastModified?.takeIf { it.isNotBlank() },
+            dirty = false
+        )
+        metaMemoryCache[key] = meta
+
+        val dir = ensureDir() ?: return
+        try {
+            val base = safeFileName(key)
+            val bodyTmp = File(dir, "$base$BODY_SUFFIX.tmp")
+            val bodyFinal = File(dir, "$base$BODY_SUFFIX")
+            bodyTmp.writeText(rawJson)
+            bodyTmp.renameTo(bodyFinal)
+
+            val metaObj = JSONObject().apply {
+                put("savedAtMs", meta.savedAtMs)
+                if (!meta.etag.isNullOrBlank()) put("etag", meta.etag)
+                if (!meta.lastModified.isNullOrBlank()) put("lastModified", meta.lastModified)
+                put("dirty", false)
+            }
+            val metaTmp = File(dir, "$base$META_SUFFIX.tmp")
+            val metaFinal = File(dir, "$base$META_SUFFIX")
+            metaTmp.writeText(metaObj.toString())
+            metaTmp.renameTo(metaFinal)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist raw stream $key: ${e.message}")
+        }
+    }
+
+    /**
+     * Refreshes timestamp when server returns 304 Not Modified (0 bytes transferred!).
+     */
+    fun touchStreamNotModified(key: String, etag: String? = null, lastModified: String? = null) {
+        val existing = getMeta(key)
+        val updated = CachedStreamMeta(
+            key = key,
+            savedAtMs = System.currentTimeMillis(),
+            etag = etag?.takeIf { it.isNotBlank() } ?: existing?.etag,
+            lastModified = lastModified?.takeIf { it.isNotBlank() } ?: existing?.lastModified,
+            dirty = false
+        )
+        metaMemoryCache[key] = updated
+        val dir = ensureDir() ?: return
+        try {
+            val metaFile = File(dir, "${safeFileName(key)}$META_SUFFIX")
+            val metaObj = JSONObject().apply {
+                put("savedAtMs", updated.savedAtMs)
+                if (!updated.etag.isNullOrBlank()) put("etag", updated.etag)
+                if (!updated.lastModified.isNullOrBlank()) put("lastModified", updated.lastModified)
+                put("dirty", false)
+            }
+            metaFile.writeText(metaObj.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Marks a stream dirty so the next visit checks the database for changes
+     * (e.g. after creating a new post or following/unfollowing someone).
+     */
+    fun markDirty(key: String) {
+        val existing = getMeta(key) ?: return
+        val updated = existing.copy(dirty = true)
+        metaMemoryCache[key] = updated
+        val dir = ensureDir() ?: return
+        try {
+            val metaFile = File(dir, "${safeFileName(key)}$META_SUFFIX")
+            val metaObj = JSONObject().apply {
+                put("savedAtMs", updated.savedAtMs)
+                if (!updated.etag.isNullOrBlank()) put("etag", updated.etag)
+                if (!updated.lastModified.isNullOrBlank()) put("lastModified", updated.lastModified)
+                put("dirty", true)
+            }
+            metaFile.writeText(metaObj.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    fun markAllFeedsDirty() {
+        metaMemoryCache.keys.toList().forEach { key ->
+            if (key.startsWith("feeds_") || key == guestPostsKey()) {
+                markDirty(key)
+            }
+        }
+        val dir = ensureDir() ?: return
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(META_SUFFIX)) {
+                val key = file.name.removeSuffix(META_SUFFIX)
+                if (key.startsWith("feeds_") || key == guestPostsKey()) {
+                    markDirty(key)
+                }
+            }
+        }
+    }
+
+    fun markAllEventsDirty() {
+        metaMemoryCache.keys.toList().forEach { key ->
+            if (key.startsWith("events_")) {
+                markDirty(key)
+            }
+        }
+        val dir = ensureDir() ?: return
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(META_SUFFIX)) {
+                val key = file.name.removeSuffix(META_SUFFIX)
+                if (key.startsWith("events_")) {
+                    markDirty(key)
+                }
+            }
+        }
+    }
+
+    fun markAllStoriesDirty() {
+        metaMemoryCache.keys.toList().forEach { key ->
+            if (key.startsWith("stories_")) {
+                markDirty(key)
+            }
+        }
+        val dir = ensureDir() ?: return
+        dir.listFiles()?.forEach { file ->
+            if (file.name.endsWith(META_SUFFIX)) {
+                val key = file.name.removeSuffix(META_SUFFIX)
+                if (key.startsWith("stories_")) {
+                    markDirty(key)
+                }
+            }
+        }
+    }
+
+    fun markAllProductsDirty() {
+        markDirty(productsKey())
+    }
+
+    /**
+     * Records a deleted post ID permanently so it immediately disappears from all
+     * cached streams (RAM + disk) and never flickers back on cold start.
+     */
+    fun recordPostDeleted(postId: Long) {
+        if (postId <= 0L) return
+        deletedPostIds.add(postId)
+        localEdits.remove(postId)
+        parsedMemoryCache.keys.toList().forEach { key ->
+            parsedMemoryCache[key]?.let { list ->
+                parsedMemoryCache[key] = list.filterNot { it.id == postId }
+            }
+        }
+        markAllFeedsDirty()
+        persistOverridesAsync()
+    }
+
+    /**
+     * Records a verified post edit/update so cached streams reflect the new text/media/counts immediately.
+     */
+    fun recordPostUpdated(updated: Post) {
+        if (updated.id <= 0L) return
+        deletedPostIds.remove(updated.id)
+        localEdits[updated.id] = LocalPostEdit(
+            content = updated.content,
+            mediaUrls = updated.mediaUrls.takeIf { it.isNotEmpty() },
+            likesCount = updated.likesCount,
+            isLiked = updated.isLiked,
+            userReaction = updated.myReaction,
+            commentsCount = updated.commentsCount,
+            sharesCount = updated.sharesCount,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        parsedMemoryCache.keys.toList().forEach { key ->
+            parsedMemoryCache[key]?.let { list ->
+                if (list.any { it.id == updated.id }) {
+                    parsedMemoryCache[key] = list.map { if (it.id == updated.id) updated else it }
+                }
+            }
+        }
+        persistOverridesAsync()
+    }
+
+    /**
+     * Prepends a newly created post into the active feed cache and marks feed dirty for next sync.
+     */
+    fun recordPostCreated(post: Post, activeUserId: Long) {
+        if (post.id <= 0L) return
+        deletedPostIds.remove(post.id)
+        val keys = listOfNotNull(
+            if (activeUserId > 0L) feedKey(activeUserId) else guestPostsKey(),
+            if (activeUserId > 0L) userPostsKey(activeUserId) else null
+        )
+        keys.forEach { key ->
+            parsedMemoryCache[key]?.let { existing ->
+                if (existing.none { it.id == post.id }) {
+                    parsedMemoryCache[key] = listOf(post) + existing
+                }
+            }
+            markDirty(key)
+        }
+    }
+
+    /**
+     * Reconciles fresh server posts against any locally verified edits/deletions while
+     * strictly keeping the server's exact mixed feed ordering.
+     */
+    fun applyLocalOverrides(posts: List<Post>): List<Post> {
+        if (posts.isEmpty()) return posts
+        val now = System.currentTimeMillis()
+        return posts.mapNotNull { post ->
+            if (deletedPostIds.contains(post.id)) return@mapNotNull null
+            val edit = localEdits[post.id]
+            // Only apply local edit patches that are recent (< 15 min) so future server updates win cleanly
+            if (edit != null && (now - edit.updatedAtMs) < 15L * 60L * 1000L) {
+                post.copy(
+                    content = edit.content ?: post.content,
+                    mediaUrls = edit.mediaUrls ?: post.mediaUrls,
+                    mediaUrl = edit.mediaUrls?.firstOrNull() ?: post.mediaUrl,
+                    likesCount = edit.likesCount ?: post.likesCount,
+                    isLiked = edit.isLiked ?: post.isLiked,
+                    myReaction = edit.userReaction ?: post.myReaction,
+                    commentsCount = edit.commentsCount ?: post.commentsCount,
+                    sharesCount = edit.sharesCount ?: post.sharesCount
+                )
+            } else {
+                post
+            }
+        }
+    }
+
+    fun clearServerReconciledOverride(postId: Long) {
+        localEdits.remove(postId)
+    }
+
+    private fun persistOverridesAsync() {
+        val dir = ensureDir() ?: return
+        try {
+            val root = JSONObject()
+            val delArr = JSONArray()
+            deletedPostIds.take(200).forEach { delArr.put(it) }
+            root.put("deletedIds", delArr)
+
+            val editsObj = JSONObject()
+            val now = System.currentTimeMillis()
+            localEdits.entries.forEach { (id, edit) ->
+                if ((now - edit.updatedAtMs) < 30L * 60L * 1000L) {
+                    val eo = JSONObject().apply {
+                        edit.content?.let { put("content", it) }
+                        edit.likesCount?.let { put("likesCount", it) }
+                        edit.isLiked?.let { put("isLiked", it) }
+                        edit.userReaction?.let { put("userReaction", it) }
+                        edit.commentsCount?.let { put("commentsCount", it) }
+                        edit.sharesCount?.let { put("sharesCount", it) }
+                        put("updatedAtMs", edit.updatedAtMs)
+                    }
+                    editsObj.put(id.toString(), eo)
+                }
+            }
+            root.put("edits", editsObj)
+            val tmp = File(dir, "$OVERRIDES_FILE.tmp")
+            val finalFile = File(dir, OVERRIDES_FILE)
+            tmp.writeText(root.toString())
+            tmp.renameTo(finalFile)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to persist post overrides: ${e.message}")
+        }
+    }
+
+    private fun loadOverridesFromDiskLocked(dir: File) {
+        val file = File(dir, OVERRIDES_FILE)
+        if (!file.exists()) return
+        try {
+            val root = JSONObject(file.readText())
+            val delArr = root.optJSONArray("deletedIds")
+            if (delArr != null) {
+                for (i in 0 until delArr.length()) {
+                    val id = delArr.optLong(i, 0L)
+                    if (id > 0L) deletedPostIds.add(id)
+                }
+            }
+            val editsObj = root.optJSONObject("edits")
+            if (editsObj != null) {
+                val keys = editsObj.keys()
+                val now = System.currentTimeMillis()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val id = k.toLongOrNull() ?: continue
+                    val eo = editsObj.optJSONObject(k) ?: continue
+                    val updatedAt = eo.optLong("updatedAtMs", 0L)
+                    if ((now - updatedAt) < 30L * 60L * 1000L) {
+                        localEdits[id] = LocalPostEdit(
+                            content = if (eo.has("content")) eo.optString("content") else null,
+                            likesCount = if (eo.has("likesCount")) eo.optInt("likesCount") else null,
+                            isLiked = if (eo.has("isLiked")) eo.optBoolean("isLiked") else null,
+                            userReaction = if (eo.has("userReaction")) eo.optString("userReaction") else null,
+                            commentsCount = if (eo.has("commentsCount")) eo.optInt("commentsCount") else null,
+                            sharesCount = if (eo.has("sharesCount")) eo.optInt("sharesCount") else null,
+                            updatedAtMs = updatedAt
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load overrides: ${e.message}")
+        }
+    }
+}

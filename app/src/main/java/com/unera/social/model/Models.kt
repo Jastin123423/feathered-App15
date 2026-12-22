@@ -80,6 +80,19 @@ data class GroupPost(
     val applicationType: String? = null, // "email", "link"
     val applicationValue: String? = null,
     val expiryDate: String? = null,
+    // Location breakdown fields (must be resent on PUT /api/group-posts to avoid null overwrite)
+    val street: String? = null,
+    val district: String? = null,
+    val region: String? = null,
+    val country: String? = null,
+    // Visibility & extra metadata
+    val visibility: String = "public", // "public" | "private"
+    val mediaTypes: List<String> = emptyList(),
+    val mediaMeta: List<MediaMetaItem> = emptyList(),
+    val artist: String? = null,
+    val series: String? = null,
+    val episode: String? = null,
+    val duration: String? = null,
     val backgroundStyle: String? = null,
     val comments: List<Comment> = emptyList(),
     val isSaved: Boolean = false
@@ -251,6 +264,30 @@ data class Post(
     }
 
     /**
+     * Strict image-only poster URL for feed thumbnails.
+     * NEVER returns a video URL (.mp4/.webm/.mov/etc.) so scrolling feeds downloads 0 KB of video bytes.
+     */
+    fun getImageOnlyPosterUrl(): String {
+        val meta = mediaMeta.firstOrNull()
+        val candidates = mutableListOf<String>()
+        meta?.thumb?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        meta?.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        if (mediaUrls.size > 3 && mediaUrls[3].isNotBlank() && (mediaTypes.getOrNull(3) == "image" || isImageUrl(mediaUrls[3]))) {
+            candidates.add(mediaUrls[3])
+        }
+        mediaUrls.forEach { if (isImageUrl(it)) candidates.add(it) }
+        meta?.feed?.takeIf { it.isNotBlank() && isImageUrl(it) }?.let { candidates.add(it) }
+        mediaUrl?.takeIf { it.isNotBlank() && isImageUrl(it) }?.let { candidates.add(it) }
+
+        return candidates.firstOrNull { url ->
+            val trimmed = url.trim()
+            trimmed.isNotBlank() && !isVideoUrl(trimmed) &&
+                (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+                    trimmed.startsWith("content://") || trimmed.startsWith("file://"))
+        }.orEmpty()
+    }
+
+    /**
      * Primary 720p playback URL (mobile default).
      * Priority:
      * 1. media_meta[0].feed (720p)
@@ -396,7 +433,8 @@ data class Story(
     val musicEnd: Int? = null,
     val musicDuration: Int = 0,
     val effectId: String = "none",
-    val mediaUrls: List<String> = emptyList()
+    val mediaUrls: List<String> = emptyList(),
+    val thumbnailUrl: String? = null
 )
 
 data class StoryViewer(
@@ -511,6 +549,8 @@ data class Product(
     val country: String = "TZ",
     val imageUrl: String,
     val images: List<String> = emptyList(),
+    val thumbnailUrl: String? = null,
+    val imageThumbs: List<String> = emptyList(),
     val description: String,
     val seller: User,
     val phoneNumber: String = "+255 712 345 678",

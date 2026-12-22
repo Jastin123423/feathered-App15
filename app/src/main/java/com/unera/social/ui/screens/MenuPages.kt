@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,7 @@ import com.unera.social.ui.components.TextPostBackgroundView
 import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import java.util.Calendar
@@ -1216,18 +1218,99 @@ fun StoryFeedPage(
                 }
             }
         } else {
+            val storyFeedCtx = androidx.compose.ui.platform.LocalContext.current
+            val storyFeedState = androidx.compose.foundation.lazy.rememberLazyListState()
             val groupedStories = remember(stories) {
                 groupStoriesByAuthor(stories)
             }
+            var visibleBatchCount by remember { mutableStateOf(6) }
+            val displayedStoryGroups = remember(groupedStories, visibleBatchCount) {
+                groupedStories.take(visibleBatchCount.coerceAtLeast(6))
+            }
+            val storyFeedIndexByKey = remember(displayedStoryGroups) {
+                buildMap(displayedStoryGroups.size) {
+                    displayedStoryGroups.forEachIndexed { idx, grp -> put("sfeed_${grp.authorKey}", idx) }
+                }
+            }
+            val visibleFeedStoryRange by remember(storyFeedState, displayedStoryGroups.size, storyFeedIndexByKey) {
+                derivedStateOf {
+                    if (displayedStoryGroups.isEmpty()) return@derivedStateOf 0 to -1
+                    val indices = storyFeedState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                        val k = info.key as? String ?: return@mapNotNull null
+                        storyFeedIndexByKey[k]
+                    }
+                    if (indices.isNotEmpty()) indices.min() to indices.max()
+                    else {
+                        val approx = storyFeedState.firstVisibleItemIndex.coerceIn(0, displayedStoryGroups.lastIndex)
+                        approx to (approx + 1).coerceAtMost(displayedStoryGroups.lastIndex)
+                    }
+                }
+            }
+
+            // 6-by-6 Infinite Scroll
+            LaunchedEffect(visibleFeedStoryRange, groupedStories.size, visibleBatchCount) {
+                val (_, lastVis) = visibleFeedStoryRange
+                if (lastVis >= 0 && lastVis >= displayedStoryGroups.lastIndex - 1 && visibleBatchCount < groupedStories.size) {
+                    visibleBatchCount = (visibleBatchCount + 6).coerceAtMost(groupedStories.size)
+                }
+            }
+
+            // Windowed prefetcher: visible+2 -> FEED, next 6 -> THUMB_ONLY, beyond -> strictly 0 KB
+            LaunchedEffect(storyFeedState, groupedStories, visibleBatchCount) {
+                snapshotFlow { visibleFeedStoryRange }
+                    .collectLatest { (firstVis, lastVis) ->
+                        if (groupedStories.isEmpty() || lastVis < firstVis) return@collectLatest
+                        val feedStart = (firstVis - 1).coerceAtLeast(0)
+                        val feedEnd = (lastVis + 2).coerceAtMost(groupedStories.lastIndex)
+                        for (i in feedStart..feedEnd) {
+                            com.unera.social.data.FeatheredMediaCache.prefetchStoryForTier(
+                                context = storyFeedCtx,
+                                story = groupedStories[i].coverStory,
+                                tier = com.unera.social.data.FeedMediaTier.FEED
+                            )
+                        }
+                        kotlinx.coroutines.delay(45L)
+                        val thumbStart = (feedEnd + 1).coerceAtLeast(0)
+                        val thumbEnd = (lastVis + 6).coerceAtMost(groupedStories.lastIndex)
+                        if (thumbStart <= thumbEnd) {
+                            for (i in thumbStart..thumbEnd) {
+                                com.unera.social.data.FeatheredMediaCache.prefetchStoryForTier(
+                                    context = storyFeedCtx,
+                                    story = groupedStories[i].coverStory,
+                                    tier = com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                                )
+                            }
+                        }
+                    }
+            }
+
             LazyColumn(
+                state = storyFeedState,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(groupedStories, key = { it.authorKey }) { group ->
+                itemsIndexed(
+                    items = displayedStoryGroups,
+                    key = { _, grp -> "sfeed_${grp.authorKey}" },
+                    contentType = { _, _ -> "story_feed_card" }
+                ) { index, group ->
                     val story = group.coverStory
                     var commentText by remember { mutableStateOf("") }
                     var selectedEmoji by remember { mutableStateOf<String?>(null) }
+
+                    val (firstVis, lastVis) = visibleFeedStoryRange
+                    val distance = when {
+                        lastVis < firstVis -> if (index <= 2) 0 else if (index <= 6) 4 else 10
+                        index in firstVis..lastVis -> 0
+                        index < firstVis -> firstVis - index
+                        else -> index - lastVis
+                    }
+                    val cardMediaTier = when {
+                        distance <= 2 -> com.unera.social.data.FeedMediaTier.FEED
+                        distance <= 6 -> com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                        else -> com.unera.social.data.FeedMediaTier.NONE
+                    }
 
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -1246,7 +1329,8 @@ fun StoryFeedPage(
                             StoryGroupAvatarRing(
                                 author = group.author,
                                 stories = group.stories,
-                                size = 46.dp
+                                size = 46.dp,
+                                allowAvatarDownload = cardMediaTier != com.unera.social.data.FeedMediaTier.NONE
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -1291,21 +1375,48 @@ fun StoryFeedPage(
                                     .fillMaxWidth()
                                     .height(260.dp)
                                     .clip(RoundedCornerShape(14.dp)),
-                                isVisible = true,
+                                isVisible = cardMediaTier != com.unera.social.data.FeedMediaTier.NONE,
                                 minHeight = 0.dp,
                                 defaultFontSizeSp = 20,
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp)
                             )
-                        } else {
-                            AsyncImage(
-                                model = story.mediaUrl,
-                                contentDescription = null,
+                        } else if (com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(story.mediaUrl)) {
+                            com.unera.social.ui.components.SeamlessImage(
+                                urls = com.unera.social.ui.components.ImageVersions(
+                                    original = story.mediaUrl,
+                                    high = story.mediaUrl,
+                                    medium = story.mediaUrl,
+                                    low = story.thumbnailUrl
+                                ),
+                                contentDescription = group.author.name,
                                 contentScale = ContentScale.Crop,
+                                loadTier = cardMediaTier,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(260.dp)
                                     .clip(RoundedCornerShape(14.dp))
                             )
+                        } else {
+                            // Video story: strictly 0 KB video until opened!
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            listOf(Color(0xFF1B2432), Color(0xFF0E131A))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayCircleOutline,
+                                    contentDescription = "Play video story",
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(56.dp)
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))

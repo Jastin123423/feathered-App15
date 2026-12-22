@@ -2165,10 +2165,18 @@ fun ProductDetailDialog(
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
                             val currentImageUrl = allImages.getOrElse(page) { product.imageUrl }
-                            AsyncImage(
-                                model = currentImageUrl,
+                            val currentThumbUrl = product.imageThumbs.getOrNull(page)
+                                ?: if (page == 0) product.thumbnailUrl else null
+                            com.unera.social.ui.components.SeamlessImage(
+                                urls = com.unera.social.ui.components.ImageVersions(
+                                    original = currentImageUrl,
+                                    high = currentImageUrl,
+                                    medium = currentImageUrl,
+                                    low = currentThumbUrl
+                                ),
                                 contentDescription = product.title,
                                 contentScale = ContentScale.Crop,
+                                loadTier = com.unera.social.data.FeedMediaTier.FEED,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -2227,6 +2235,9 @@ fun ProductDetailDialog(
                         ) {
                             items(allImages.indices.toList()) { idx ->
                                 val isSelected = imagePagerState.currentPage == idx
+                                val stripThumbUrl = product.imageThumbs.getOrNull(idx)
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: allImages[idx]
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
@@ -2242,10 +2253,16 @@ fun ProductDetailDialog(
                                             }
                                         }
                                 ) {
-                                    AsyncImage(
-                                        model = allImages[idx],
+                                    com.unera.social.ui.components.SeamlessImage(
+                                        urls = com.unera.social.ui.components.ImageVersions(
+                                            original = stripThumbUrl,
+                                            high = stripThumbUrl,
+                                            medium = stripThumbUrl,
+                                            low = stripThumbUrl
+                                        ),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
+                                        loadTier = com.unera.social.data.FeedMediaTier.THUMB_ONLY,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }

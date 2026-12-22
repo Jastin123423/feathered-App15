@@ -1,5 +1,10 @@
 package com.unera.social.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,7 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,13 +35,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
-import com.unera.social.data.SmartNavigationCache
+import com.unera.social.data.FeatheredMediaCache
+import com.unera.social.data.FeedMediaTier
 import com.unera.social.model.Product
 import com.unera.social.model.User
+import com.unera.social.ui.components.ImageVersions
+import com.unera.social.ui.components.SeamlessImage
 import com.unera.social.ui.components.rememberRestoredLazyGridState
 import com.unera.social.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -432,34 +441,197 @@ fun MarketplaceScreen(
 
         val gridState = rememberRestoredLazyGridState(key = "MARKETPLACE")
         val marketContext = LocalContext.current
+        val marketScope = rememberCoroutineScope()
 
-        LaunchedEffect(gridState, filteredProducts.size) {
-            snapshotFlow { gridState.firstVisibleItemIndex }
-                .collectLatest { firstIdx ->
-                    val end = (firstIdx + 6).coerceAtMost(filteredProducts.size)
-                    for (i in firstIdx.coerceAtLeast(0) until end) {
-                        SmartNavigationCache.prefetchProduct(marketContext, filteredProducts[i])
+        // Zero-Jolt scroll stability: when the user has scrolled down the grid and
+        // background refresh arrives with new listings, keep current items locked in place
+        // (while still applying in-place edits/deletions) and offer a "New listings" pill.
+        var stableProducts by remember { mutableStateOf(filteredProducts) }
+        var pendingFreshProducts by remember { mutableStateOf<List<Product>?>(null) }
+        var lastFilterSignature by remember {
+            mutableStateOf("$selectedCategory|$selectedCountry|$marketMode|${searchQuery.trim()}")
+        }
+
+        LaunchedEffect(filteredProducts, selectedCategory, selectedCountry, marketMode, searchQuery) {
+            val currentSig = "$selectedCategory|$selectedCountry|$marketMode|${searchQuery.trim()}"
+            val filterChanged = currentSig != lastFilterSignature
+            if (filterChanged) {
+                lastFilterSignature = currentSig
+                stableProducts = filteredProducts
+                pendingFreshProducts = null
+                return@LaunchedEffect
+            }
+            if (stableProducts.isEmpty() || filteredProducts.isEmpty()) {
+                stableProducts = filteredProducts
+                pendingFreshProducts = null
+                return@LaunchedEffect
+            }
+            val isNearTop = gridState.firstVisibleItemIndex <= 1 && gridState.firstVisibleItemScrollOffset < 80
+            val existingById = filteredProducts.associateBy { it.id }
+            val currentIds = stableProducts.map { it.id }.toSet()
+            val hasNewPrepended = filteredProducts.any { it.id !in currentIds }
+
+            if (isNearTop || !hasNewPrepended) {
+                stableProducts = filteredProducts
+                pendingFreshProducts = null
+            } else {
+                // Keep scrolled viewport anchored while reflecting edits/deletions in-place
+                stableProducts = stableProducts.mapNotNull { existingById[it.id] }
+                pendingFreshProducts = filteredProducts
+            }
+        }
+
+        val productIndexByKey = remember(stableProducts) {
+            buildMap(stableProducts.size) {
+                stableProducts.forEachIndexed { idx, prod -> put("product_${prod.id}", idx) }
+            }
+        }
+
+        val visibleProductRange by remember(gridState, stableProducts.size, productIndexByKey) {
+            derivedStateOf {
+                if (stableProducts.isEmpty()) return@derivedStateOf 0 to -1
+                val indices = gridState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                    val k = info.key as? String ?: return@mapNotNull null
+                    productIndexByKey[k]
+                }
+                if (indices.isNotEmpty()) {
+                    indices.min() to indices.max()
+                } else {
+                    val approx = gridState.firstVisibleItemIndex.coerceIn(0, stableProducts.lastIndex)
+                    approx to (approx + 5).coerceAtMost(stableProducts.lastIndex)
+                }
+            }
+        }
+
+        // Strict 0 KB unseen MarketPoint prefetcher (2-column grid):
+        // - Visible + next 2 rows (distance 0..4 items): FEED image immediately
+        // - 45ms velocity-aware fling debounce so fast scrolling skips intermediate tiles
+        // - Rows 3..4 toward viewport (distance 5..8 items): THUMB_ONLY preview
+        // - Beyond 4 rows (distance > 8): strictly 0 KB (never touched)
+        LaunchedEffect(gridState, stableProducts) {
+            snapshotFlow { visibleProductRange }
+                .collectLatest { (firstVis, lastVis) ->
+                    if (stableProducts.isEmpty() || lastVis < firstVis) return@collectLatest
+
+                    val feedStart = (firstVis - 2).coerceAtLeast(0)
+                    val feedEnd = (lastVis + 4).coerceAtMost(stableProducts.lastIndex)
+                    for (i in feedStart..feedEnd) {
+                        FeatheredMediaCache.prefetchProductTileForTier(
+                            context = marketContext,
+                            product = stableProducts[i],
+                            tier = FeedMediaTier.FEED
+                        )
+                    }
+
+                    delay(45L)
+
+                    val thumbAheadStart = (feedEnd + 1).coerceAtLeast(0)
+                    val thumbAheadEnd = (lastVis + 8).coerceAtMost(stableProducts.lastIndex)
+                    if (thumbAheadStart <= thumbAheadEnd) {
+                        for (i in thumbAheadStart..thumbAheadEnd) {
+                            FeatheredMediaCache.prefetchProductTileForTier(
+                                context = marketContext,
+                                product = stableProducts[i],
+                                tier = FeedMediaTier.THUMB_ONLY
+                            )
+                        }
+                    }
+
+                    val thumbBehindStart = (firstVis - 6).coerceAtLeast(0)
+                    val thumbBehindEnd = (feedStart - 1).coerceAtLeast(-1)
+                    if (thumbBehindStart <= thumbBehindEnd) {
+                        for (i in thumbBehindStart..thumbBehindEnd) {
+                            FeatheredMediaCache.prefetchProductTileForTier(
+                                context = marketContext,
+                                product = stableProducts[i],
+                                tier = FeedMediaTier.THUMB_ONLY
+                            )
+                        }
                     }
                 }
         }
 
         // Main 2-Column Product Grid matching web `grid grid-cols-2 gap-[2px] px-[2px] pt-[2px]`
-        if (filteredProducts.isNotEmpty()) {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("marketplace_product_grid")
-            ) {
-                items(filteredProducts, key = { it.id }) { product ->
-                    WebMarketProductCard(
-                        product = product,
-                        onClick = { onProductClick(product) }
-                    )
+        if (stableProducts.isNotEmpty()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("marketplace_product_grid")
+                ) {
+                    itemsIndexed(
+                        items = stableProducts,
+                        key = { _, p -> "product_${p.id}" },
+                        contentType = { _, _ -> "market_product_tile" }
+                    ) { index, product ->
+                        val (firstVis, lastVis) = visibleProductRange
+                        val distance = when {
+                            lastVis < firstVis -> if (index <= 5) 0 else if (index <= 9) 6 else 12
+                            index in firstVis..lastVis -> 0
+                            index < firstVis -> firstVis - index
+                            else -> index - lastVis
+                        }
+                        val tileMediaTier = when {
+                            distance <= 4 -> FeedMediaTier.FEED
+                            distance <= 8 -> FeedMediaTier.THUMB_ONLY
+                            else -> FeedMediaTier.NONE
+                        }
+                        WebMarketProductCard(
+                            product = product,
+                            mediaTier = tileMediaTier,
+                            onClick = { onProductClick(product) }
+                        )
+                    }
+                }
+
+                // Floating "New listings" pill when new products arrived while user is scrolled down
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = pendingFreshProducts != null,
+                    enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            val fresh = pendingFreshProducts
+                            if (fresh != null) {
+                                stableProducts = fresh
+                                pendingFreshProducts = null
+                                marketScope.launch { gridState.animateScrollToItem(0) }
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        color = AppColors.primaryBlue,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("marketplace_new_listings_pill")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ArrowUpward,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "New listings",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = InterFontFamily,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -684,10 +856,14 @@ fun MarketplaceScreen(
 @Composable
 fun WebMarketProductCard(
     product: Product,
+    mediaTier: FeedMediaTier = FeedMediaTier.FEED,
     onClick: () -> Unit
 ) {
     val displayPrice = product.discountPrice ?: product.price
     val formattedPrice = formatMarketPrice(displayPrice, product.country)
+    val feedUrl = remember(product.id, product.imageUrl, product.images) {
+        product.images.firstOrNull()?.takeIf { it.isNotBlank() } ?: product.imageUrl
+    }
 
     Box(
         modifier = Modifier
@@ -697,11 +873,17 @@ fun WebMarketProductCard(
             .clickable(onClick = onClick)
             .testTag("product_card_${product.id}")
     ) {
-        // Full Image
-        AsyncImage(
-            model = product.imageUrl,
+        // Zero-KB gated, permanent-cached progressive image (thumb -> feed seamlessly)
+        SeamlessImage(
+            urls = ImageVersions(
+                original = feedUrl,
+                high = feedUrl,
+                medium = feedUrl,
+                low = product.thumbnailUrl
+            ),
             contentDescription = product.title,
             contentScale = ContentScale.Crop,
+            loadTier = mediaTier,
             modifier = Modifier.fillMaxSize()
         )
 

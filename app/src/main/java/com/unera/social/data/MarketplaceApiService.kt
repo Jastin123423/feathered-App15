@@ -25,47 +25,67 @@ object MarketplaceApiService {
     private const val BASE_URL = "https://featheredsocial.site"
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
+    private fun parseProductsJsonText(responseText: String, sponsoredProductIds: Set<Long> = emptySet()): List<Product> {
+        val fetchedList = mutableListOf<Product>()
+        val trimmed = responseText.trim()
+        if (trimmed.startsWith("[")) {
+            val array = JSONArray(trimmed)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                parseProductJson(obj, sponsoredProductIds)?.let { fetchedList.add(it) }
+            }
+        } else if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            val array = root.optJSONArray("products") ?: root.optJSONArray("data")
+            if (array != null) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    parseProductJson(obj, sponsoredProductIds)?.let { fetchedList.add(it) }
+                }
+            }
+        }
+        return fetchedList.distinctBy { it.id }
+    }
+
+    /**
+     * Instant cold-start hydration of MarketPoint products from persistent disk cache (0 KB network, 0 DB hits).
+     */
+    suspend fun loadCachedProducts(): List<Product> = withContext(Dispatchers.IO) {
+        val cached = FeedDiskCache.readStreamSync(FeedDiskCache.productsKey()) ?: return@withContext emptyList()
+        try {
+            parseProductsJsonText(cached.rawJson)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /**
      * 1. GET /api/products
-     * List all products from live API, overlaying active sponsored ads from GET /api/ads/feeds
+     * Persistent disk-cached MarketPoint products with TTL freshness & HTTP 304 Not Modified validation.
+     * Avoids redundant DB queries & ads lookups whenever cache is fresh.
      */
-    suspend fun fetchLiveProducts(viewerCountry: String = "TZ"): List<Product> = withContext(Dispatchers.IO) {
+    suspend fun fetchLiveProducts(
+        viewerCountry: String = "TZ",
+        forceRefresh: Boolean = false
+    ): List<Product> = withContext(Dispatchers.IO) {
+        val cacheKey = FeedDiskCache.productsKey()
+        val cachedPayload = FeedDiskCache.readStreamSync(cacheKey)
+        val cachedProducts = cachedPayload?.let {
+            try { parseProductsJsonText(it.rawJson) } catch (_: Exception) { emptyList() }
+        } ?: emptyList()
+
+        // Fresh disk cache hit: 0 DB queries, 0 KB network transfer!
+        if (!forceRefresh && cachedProducts.isNotEmpty() && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.FEED_FRESH_TTL_MS)) {
+            return@withContext cachedProducts
+        }
+
         val fetchedList = mutableListOf<Product>()
         val sponsoredProductIds = mutableSetOf<Long>()
 
-        // Fetch sponsored ads from /api/ads/feeds (fallback /api/ads/feed) to mark isSponsored
-        try {
-            val adsUrl = URL("$BASE_URL/api/ads/feeds")
-            val conn = (adsUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-            if (conn.responseCode in 200..299) {
-                val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                if (text.startsWith("{")) {
-                    val root = JSONObject(text)
-                    val adsArr = root.optJSONArray("ads") ?: root.optJSONArray("data")
-                    if (adsArr != null) {
-                        for (i in 0 until adsArr.length()) {
-                            val ad = adsArr.optJSONObject(i) ?: continue
-                            val pid = ad.optLong("product_id", 0L)
-                            val sourceId = ad.optLong("source_id", 0L)
-                            val sourceType = ad.optString("source_type", "")
-                            if (pid > 0) sponsoredProductIds.add(pid)
-                            if (sourceType == "product" && sourceId > 0) sponsoredProductIds.add(sourceId)
-                        }
-                    }
-                }
-            }
-            conn.disconnect()
-        } catch (_: Exception) {
-            // Optional sponsored overlay check fallback
-        }
-
-        // Fetch live products
+        // Fetch live products with ETag/If-Modified-Since first so 304 skips sponsored overlay DB call too!
+        var rawProductsResponse: String? = null
+        var responseEtag: String? = null
+        var responseLastMod: String? = null
         try {
             val url = URL("$BASE_URL/api/products")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -74,38 +94,87 @@ object MarketplaceApiService {
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
+                if (!forceRefresh) {
+                    cachedPayload?.meta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    cachedPayload?.meta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val responseText = reader.use { it.readText() }.trim()
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && cachedProducts.isNotEmpty()) {
+                FeedDiskCache.touchStreamNotModified(
+                    key = cacheKey,
+                    etag = conn.getHeaderField("ETag"),
+                    lastModified = conn.getHeaderField("Last-Modified")
+                )
+                conn.disconnect()
+                return@withContext cachedProducts
+            }
 
-                if (responseText.startsWith("[")) {
-                    val array = JSONArray(responseText)
-                    for (i in 0 until array.length()) {
-                        val obj = array.optJSONObject(i) ?: continue
-                        parseProductJson(obj, sponsoredProductIds)?.let { fetchedList.add(it) }
-                    }
-                } else if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val array = root.optJSONArray("products") ?: root.optJSONArray("data")
-                    if (array != null) {
-                        for (i in 0 until array.length()) {
-                            val obj = array.optJSONObject(i) ?: continue
-                            parseProductJson(obj, sponsoredProductIds)?.let { fetchedList.add(it) }
-                        }
-                    }
-                }
+            if (code in 200..299) {
+                rawProductsResponse = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
+                responseEtag = conn.getHeaderField("ETag")
+                responseLastMod = conn.getHeaderField("Last-Modified")
             }
             conn.disconnect()
         } catch (e: Exception) {
             e.printStackTrace()
         }
 
-        // Fallback to feeds endpoint if products list is empty
+        if (!rawProductsResponse.isNullOrBlank()) {
+            // Overlay active sponsored product IDs only when we fetched fresh listings
+            try {
+                val adsUrl = URL("$BASE_URL/api/ads/feeds")
+                val conn = (adsUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
+                if (conn.responseCode in 200..299) {
+                    val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
+                    if (text.startsWith("{")) {
+                        val root = JSONObject(text)
+                        val adsArr = root.optJSONArray("ads") ?: root.optJSONArray("data")
+                        if (adsArr != null) {
+                            for (i in 0 until adsArr.length()) {
+                                val ad = adsArr.optJSONObject(i) ?: continue
+                                val pid = ad.optLong("product_id", 0L)
+                                val sourceId = ad.optLong("source_id", 0L)
+                                val sourceType = ad.optString("source_type", "")
+                                if (pid > 0) sponsoredProductIds.add(pid)
+                                if (sourceType == "product" && sourceId > 0) sponsoredProductIds.add(sourceId)
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Exception) {
+                // Optional sponsored overlay check fallback
+            }
+
+            val parsed = parseProductsJsonText(rawProductsResponse, sponsoredProductIds)
+            if (parsed.isNotEmpty()) {
+                FeedDiskCache.saveRawStreamSync(
+                    key = cacheKey,
+                    rawJson = rawProductsResponse,
+                    etag = responseEtag,
+                    lastModified = responseLastMod
+                )
+                return@withContext parsed
+            }
+        }
+
+        // Fallback to cached products before touching /api/feeds
+        if (cachedProducts.isNotEmpty()) {
+            return@withContext cachedProducts
+        }
+
+        // Fallback to feeds endpoint only if both live & cached products are empty
         if (fetchedList.isEmpty()) {
             try {
-                val url = URL("$BASE_URL/api/feeds?limit=100")
+                val url = URL("$BASE_URL/api/feeds?limit=50")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
@@ -139,9 +208,7 @@ object MarketplaceApiService {
             }
         }
 
-        // Deduplicate by ID
-        val uniqueProducts = fetchedList.distinctBy { it.id }
-        uniqueProducts
+        fetchedList.distinctBy { it.id }
     }
 
     /**
@@ -270,59 +337,113 @@ object MarketplaceApiService {
     }
 
     /**
-     * 4. PATCH /api/products/{pid}
-     * Edit product
+     * 4. PATCH /api/products?id={pid}
+     * Edit product (uses query param ?id=, NOT path segment)
      */
-    suspend fun updateProduct(productId: Long, fields: Map<String, Any?>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateProductWithResult(
+        productId: Long,
+        userId: Long,
+        payload: JSONObject,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (productId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid product ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to edit products")
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL("$BASE_URL/api/products/$productId")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            if (!payload.has("user_id")) payload.put("user_id", userId)
+            if (!payload.has("seller_id")) payload.put("seller_id", userId)
+            // Backend ignores/rejects id/media_url/media_urls in PATCH body
+            payload.remove("id")
+            payload.remove("media_url")
+            payload.remove("media_urls")
+
+            val url = URL("$BASE_URL/api/products?id=$productId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "PATCH"
                 doOutput = true
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 12000
+                readTimeout = 15000
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
 
-            val payload = JSONObject()
-            fields.forEach { (k, v) ->
-                payload.put(k, v ?: JSONObject.NULL)
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
             }
-
-            OutputStreamWriter(conn.outputStream, "UTF-8").use { it.write(payload.toString()) }
             val code = conn.responseCode
-            conn.disconnect()
-            return@withContext code in 200..299
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to update product")
         } catch (e: Exception) {
-            e.printStackTrace()
-            return@withContext false
+            ApiActionResult(false, 0, e.message ?: "Network error while updating product")
+        } finally {
+            conn?.disconnect()
         }
     }
 
+    suspend fun updateProduct(
+        productId: Long,
+        fields: Map<String, Any?>,
+        userId: Long = 0L,
+        token: String? = null
+    ): Boolean {
+        val payload = JSONObject()
+        fields.forEach { (k, v) ->
+            when (v) {
+                is List<*> -> payload.put(k, JSONArray(v))
+                is JSONArray -> payload.put(k, v)
+                null -> payload.put(k, JSONObject.NULL)
+                else -> payload.put(k, v)
+            }
+        }
+        val resolvedUid = if (userId > 0L) userId else payload.optLong("user_id", payload.optLong("seller_id", 0L))
+        return updateProductWithResult(productId, resolvedUid, payload, token).success
+    }
+
     /**
-     * 5. DELETE /api/products/{pid}
-     * Delete product listing
+     * 5. DELETE /api/products?id={pid}&user_id={userId}
+     * Soft delete product listing (uses query param ?id=, NOT path segment)
      */
-    suspend fun deleteProduct(productId: Long, userId: Long): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteProductWithResult(
+        productId: Long,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (productId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid product ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to delete products")
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL("$BASE_URL/api/products/$productId?user_id=$userId")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val url = URL("$BASE_URL/api/products?id=$productId&user_id=$userId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 10000
+                readTimeout = 12000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
             val code = conn.responseCode
-            conn.disconnect()
-            return@withContext code in 200..299
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete product")
         } catch (e: Exception) {
-            e.printStackTrace()
-            return@withContext false
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting product")
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    suspend fun deleteProduct(productId: Long, userId: Long, token: String? = null): Boolean {
+        return deleteProductWithResult(productId, userId, token).success
     }
 
     /**
@@ -796,20 +917,22 @@ object MarketplaceApiService {
                 (id in sponsoredIds && id > 0)
 
         val imagesList = mutableListOf<String>()
+        val imageThumbsList = mutableListOf<String>()
 
-        // Canonical: image_variants
+        // Canonical: image_variants (extract both feed AND distinct thumb for true thumb->feed progression)
         val imageVariants = obj.optJSONArray("image_variants")
         if (imageVariants != null) {
             for (j in 0 until imageVariants.length()) {
                 val variantObj = imageVariants.optJSONObject(j)
                 if (variantObj != null) {
+                    val thumbUrl = variantObj.optString("thumb", "").trim()
+                        .ifBlank { variantObj.optString("thumbnail_url", "").trim() }
                     val feedUrl = variantObj.optString("feed", "").ifBlank {
-                        variantObj.optString("full", "").ifBlank {
-                            variantObj.optString("thumb", "")
-                        }
+                        variantObj.optString("full", "").ifBlank { thumbUrl }
                     }
                     if (feedUrl.isNotBlank() && !imagesList.contains(feedUrl)) {
                         imagesList.add(feedUrl)
+                        imageThumbsList.add(thumbUrl)
                     }
                 }
             }
@@ -907,6 +1030,10 @@ object MarketplaceApiService {
             country = country,
             imageUrl = primaryImage,
             images = if (imagesList.isNotEmpty()) imagesList else listOf(primaryImage),
+            thumbnailUrl = imageThumbsList.firstOrNull { it.isNotBlank() }
+                ?: obj.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+                ?: obj.optString("thumb_url").takeIf { it.isNotBlank() && it != "null" },
+            imageThumbs = imageThumbsList,
             description = description,
             seller = seller,
             phoneNumber = phone,

@@ -292,38 +292,25 @@ fun ProfileScreen(
                         if (onBack != null) {
                             IconButton(
                                 onClick = onBack,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(AppColors.headerIconBg)
+                                modifier = Modifier.testTag("profile_back_btn")
                             ) {
-                                Icon(
-                                    imageVector = FeatheredIcons.BackChevron,
-                                    contentDescription = "Back",
-                                    tint = AppColors.headerIconTint
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                        }
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val displayUsername = if (user.username.startsWith("@")) user.username else "@${user.username}"
-                            Text(
-                                text = displayUsername,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                fontFamily = InterFontFamily,
-                                color = AppColors.headerText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (user.isVerified) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                VerifiedBadge(size = 16.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(AppColors.headerIconBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = FeatheredIcons.BackChevron,
+                                        contentDescription = "Back",
+                                        tint = AppColors.headerIconTint
+                                    )
+                                }
                             }
                         }
+
+                        Spacer(modifier = Modifier.weight(1f))
 
                         // More options / Admin button
                         if (isAdminOrMod && !isMe) {

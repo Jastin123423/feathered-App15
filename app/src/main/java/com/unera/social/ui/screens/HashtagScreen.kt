@@ -442,10 +442,43 @@ fun HashtagScreen(
                         }
                     } else {
                         items(posts, key = { "${it.postType}:${it.id}" }) { rawPost ->
-                            val post = remember(rawPost, savedPostIds) {
-                                if (savedPostIds.contains(rawPost.id) && !rawPost.isSaved) {
-                                    rawPost.copy(isSaved = true)
-                                } else rawPost
+                            val post = remember(rawPost, savedPostIds, knownUsers) {
+                                val uId = if (rawPost.userId > 0L) rawPost.userId else rawPost.author.id
+                                val matchedUser = if (uId > 0L) knownUsers.find { it.id == uId } else null
+                                val withAuthor = if (matchedUser != null) {
+                                    val realName = matchedUser.name.ifBlank { matchedUser.username.removePrefix("@") }
+                                    val author = rawPost.author.copy(
+                                        id = matchedUser.id,
+                                        name = if (realName.isNotBlank() && !realName.startsWith("User")) realName else rawPost.author.name,
+                                        username = if (matchedUser.username.isNotBlank()) matchedUser.username else rawPost.author.username,
+                                        profileImageUrl = matchedUser.profileImageUrl.ifBlank { rawPost.author.profileImageUrl },
+                                        isVerified = matchedUser.isVerified || rawPost.author.isVerified,
+                                        role = matchedUser.role.ifBlank { rawPost.author.role }
+                                    )
+                                    rawPost.copy(author = author, userId = matchedUser.id)
+                                } else {
+                                    rawPost
+                                }
+                                val withShared = if (withAuthor.sharedPost != null) {
+                                    val sp = withAuthor.sharedPost
+                                    val spUid = if (sp.userId > 0L) sp.userId else sp.author.id
+                                    val matchedSp = if (spUid > 0L) knownUsers.find { it.id == spUid } else null
+                                    if (matchedSp != null) {
+                                        val spRealName = matchedSp.name.ifBlank { matchedSp.username.removePrefix("@") }
+                                        val spAuthor = sp.author.copy(
+                                            id = matchedSp.id,
+                                            name = if (spRealName.isNotBlank() && !spRealName.startsWith("User")) spRealName else sp.author.name,
+                                            username = if (matchedSp.username.isNotBlank()) matchedSp.username else sp.author.username,
+                                            profileImageUrl = matchedSp.profileImageUrl.ifBlank { sp.author.profileImageUrl },
+                                            isVerified = matchedSp.isVerified || sp.author.isVerified,
+                                            role = matchedSp.role.ifBlank { sp.author.role }
+                                        )
+                                        withAuthor.copy(sharedPost = sp.copy(author = spAuthor, userId = matchedSp.id))
+                                    } else withAuthor
+                                } else withAuthor
+                                if (savedPostIds.contains(withShared.id) && !withShared.isSaved) {
+                                    withShared.copy(isSaved = true)
+                                } else withShared
                             }
                             WebPostCard(
                                 post = post,

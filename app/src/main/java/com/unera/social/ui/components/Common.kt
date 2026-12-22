@@ -526,8 +526,12 @@ fun FeatheredAvatar(
         contentAlignment = Alignment.Center
     ) {
         if (hasValidImage) {
+            val avatarContext = androidx.compose.ui.platform.LocalContext.current
+            val avatarRequest = remember(imageUrl) {
+                com.unera.social.data.FeatheredMediaCache.buildAvatarRequest(avatarContext, imageUrl!!)
+            }
             SubcomposeAsyncImage(
-                model = imageUrl,
+                model = avatarRequest,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),

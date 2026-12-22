@@ -151,6 +151,7 @@ fun StoryGroupAvatarRing(
     author: User,
     stories: List<Story>,
     size: androidx.compose.ui.unit.Dp = 40.dp,
+    allowAvatarDownload: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val activeBlue = Color(0xFF1877F2)
@@ -207,7 +208,7 @@ fun StoryGroupAvatarRing(
         FeatheredAvatar(
             name = author.name,
             username = author.username,
-            imageUrl = author.profileImageUrl,
+            imageUrl = if (allowAvatarDownload) author.profileImageUrl else "",
             size = avatarSize,
             borderColor = Color.Transparent,
             borderWidth = 0.dp,
@@ -293,6 +294,7 @@ fun StoryViewerDialog(
     var showCommentSheet by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var isSavingStory by remember(story.id) { mutableStateOf(false) }
     val isStoryReacted = story.myReaction != null || story.isLiked
 
@@ -307,7 +309,7 @@ fun StoryViewerDialog(
         } ?: emptyList()
     }
 
-    val effectivePaused = isPaused || showReactionsTray || showReactionsSheet || showViewersSheet || showCommentSheet || showShareSheet || showMoreMenu
+    val effectivePaused = isPaused || showReactionsTray || showReactionsSheet || showViewersSheet || showCommentSheet || showShareSheet || showMoreMenu || showDeleteConfirmDialog
 
     val resolvedMusicUrl = remember(story.musicUrl) {
         val raw = story.musicUrl?.trim().orEmpty()
@@ -322,9 +324,9 @@ fun StoryViewerDialog(
         }
     }
 
-    // Real audio playback for story music via Media3 ExoPlayer
+    // Real audio playback for story music via Media3 ExoPlayer (disk-cached)
     val musicPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
+        com.unera.social.data.FeatheredMediaCache.buildCachedExoPlayer(context).apply {
             repeatMode = Player.REPEAT_MODE_ONE
         }
     }
@@ -941,7 +943,7 @@ fun StoryViewerDialog(
                                     )
                                 }
 
-                                if ((isOwner || isAdmin) && onDeleteStory != null) {
+                                if (isOwner && currentUser.id > 0L && onDeleteStory != null) {
                                     DropdownMenuItem(
                                         text = {
                                             Row(
@@ -965,7 +967,7 @@ fun StoryViewerDialog(
                                         },
                                         onClick = {
                                             showMoreMenu = false
-                                            onDeleteStory()
+                                            showDeleteConfirmDialog = true
                                         },
                                         modifier = Modifier.testTag("story_menu_delete")
                                     )
@@ -1164,6 +1166,57 @@ fun StoryViewerDialog(
                             Toast.makeText(context, "Story link copied!", Toast.LENGTH_SHORT).show()
                         }
                         onShare?.invoke("copy")
+                    }
+                )
+            }
+
+            if (showDeleteConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteConfirmDialog = false },
+                    containerColor = Color(0xFF1C1C1E),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = Color(0xFFF43F5E),
+                            modifier = Modifier.size(28.dp)
+                        )
+                    },
+                    title = {
+                        Text(
+                            text = "Delete Story?",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "This story and all its views and reactions will be permanently deleted.",
+                            fontFamily = InterFontFamily,
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 14.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showDeleteConfirmDialog = false
+                                onDeleteStory?.invoke()
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFE11D48),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("confirm_delete_story_btn")
+                        ) {
+                            Text("Delete", fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteConfirmDialog = false }) {
+                            Text("Cancel", fontFamily = InterFontFamily, color = Color(0xFF94A3B8))
+                        }
                     }
                 )
             }

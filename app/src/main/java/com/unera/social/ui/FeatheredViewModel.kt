@@ -4,8 +4,10 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.unera.social.data.AdsApiService
+import com.unera.social.data.AppForegroundState
 import com.unera.social.data.BackgroundsApiService
 import com.unera.social.data.EventsApiService
+import com.unera.social.data.FeedDiskCache
 import com.unera.social.data.GroupsApiService
 import com.unera.social.data.GroupMemberInfo
 import com.unera.social.data.MarketplaceApiService
@@ -56,6 +58,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -475,6 +480,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        FeedDiskCache.init(context)
         BackgroundsApiService.initCache(context)
         launchSafe {
             BackgroundsApiService.fetchBackgrounds(context)
@@ -482,13 +488,48 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         val activeUserIdForSaved = if (savedUser != null && savedUser.id > 0L) savedUser.id else 0L
         loadSavedPostsForUser(activeUserIdForSaved)
 
+        // Instant cold-start hydration from persistent disk cache (0 KB network, 0 DB hits)
+        launchSafe {
+            val cachedFeed = PostsApiService.loadCachedFeedPosts(activeUserIdForSaved.takeIf { it > 0L })
+            if (cachedFeed.isNotEmpty() && _uiState.value.posts.isEmpty()) {
+                _uiState.update { state ->
+                    state.copy(
+                        posts = applySavedFlags(cachedFeed, state.savedPostIds),
+                        isFeedLoading = false
+                    )
+                }
+            }
+            val cachedEvents = EventsApiService.loadCachedEvents(activeUserIdForSaved.takeIf { it > 0L })
+            if (cachedEvents.isNotEmpty() && _uiState.value.events.isEmpty()) {
+                _uiState.update { state ->
+                    state.copy(events = enrichEventsWithOrganizers(cachedEvents, state.users))
+                }
+            }
+            val cachedStories = StoriesApiService.loadCachedStories(activeUserIdForSaved)
+            if (cachedStories.isNotEmpty() && _uiState.value.stories.isEmpty()) {
+                _uiState.update { state ->
+                    state.copy(stories = cachedStories, isStoriesLoading = false)
+                }
+            }
+            val cachedProducts = MarketplaceApiService.loadCachedProducts()
+            if (cachedProducts.isNotEmpty() && _uiState.value.products.isEmpty()) {
+                _uiState.update { state ->
+                    val savedIds = state.savedPostIds
+                    state.copy(
+                        products = enrichProductsWithSellers(cachedProducts, state.users).map { it.copy(isSaved = savedIds.contains(it.id)) },
+                        isProductsLoading = false
+                    )
+                }
+            }
+        }
+
         fetchPeopleYouMayKnow()
         fetchLiveUsers()
-        refreshLiveProducts()
-        refreshLiveEvents()
-        refreshFeed()
+        refreshLiveProducts(forceRefresh = false)
+        refreshLiveEvents(forceRefresh = false)
+        refreshFeed(forceRefresh = false)
         refreshGroups()
-        refreshStories()
+        refreshStories(forceRefresh = false)
         refreshVideos()
         refreshFeedAds()
         refreshLiveSongs()
@@ -501,31 +542,47 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun enrichPostsWithAuthors(posts: List<Post>, users: List<User>): List<Post> {
         if (users.isEmpty() || posts.isEmpty()) return posts
-        val userMap = users.associateBy { it.id }
+        val userMap = users.filter { it.id > 0L }.associateBy { it.id }
+
+        fun mergeAuthor(existing: User, uId: Long): User {
+            val matchedUser = userMap[uId] ?: return existing
+            val realName = matchedUser.name.ifBlank { matchedUser.username.removePrefix("@") }
+            val resolvedName = when {
+                isValidDisplayName(realName) -> realName
+                isValidDisplayName(existing.name) -> existing.name
+                else -> realName.ifBlank { existing.name }
+            }
+            return existing.copy(
+                id = matchedUser.id,
+                name = resolvedName,
+                username = if (matchedUser.username.isNotBlank()) matchedUser.username else existing.username,
+                profileImageUrl = matchedUser.profileImageUrl.ifBlank { existing.profileImageUrl },
+                isVerified = matchedUser.isVerified || existing.isVerified,
+                role = matchedUser.role.ifBlank { existing.role },
+                isFollowing = matchedUser.isFollowing || existing.isFollowing,
+                followersCount = if (matchedUser.followersCount > 0) matchedUser.followersCount else existing.followersCount
+            )
+        }
+
         return posts.map { post ->
             val uId = if (post.userId > 0L) post.userId else post.author.id
-            val matchedUser = userMap[uId]
-            if (matchedUser != null) {
-                val realName = matchedUser.name.ifBlank { matchedUser.username.removePrefix("@") }
-                val author = post.author.copy(
-                    id = matchedUser.id,
-                    name = if (realName.isNotBlank() && !realName.startsWith("User")) realName else post.author.name,
-                    username = if (matchedUser.username.isNotBlank()) matchedUser.username else post.author.username,
-                    profileImageUrl = matchedUser.profileImageUrl.ifBlank { post.author.profileImageUrl },
-                    isVerified = matchedUser.isVerified || post.author.isVerified,
-                    role = matchedUser.role.ifBlank { post.author.role },
-                    isFollowing = matchedUser.isFollowing || post.author.isFollowing,
-                    followersCount = if (matchedUser.followersCount > 0) matchedUser.followersCount else post.author.followersCount
-                )
-                val updatedEvent = post.event?.let { ev ->
-                    if (ev.organizer.name.isBlank() || ev.organizer.name.equals("Organizer", ignoreCase = true) || ev.organizer.id == author.id) {
-                        ev.copy(organizer = author)
-                    } else ev
-                }
-                post.copy(author = author, userId = matchedUser.id, event = updatedEvent)
-            } else {
-                post
+            val author = mergeAuthor(post.author, uId)
+            val updatedEvent = post.event?.let { ev ->
+                if (ev.organizer.name.isBlank() || ev.organizer.name.equals("Organizer", ignoreCase = true) || ev.organizer.id == author.id) {
+                    ev.copy(organizer = author)
+                } else ev
             }
+            val updatedShared = post.sharedPost?.let { sp ->
+                val spUid = if (sp.userId > 0L) sp.userId else sp.author.id
+                val spAuthor = mergeAuthor(sp.author, spUid)
+                sp.copy(author = spAuthor, userId = if (spAuthor.id > 0L) spAuthor.id else sp.userId)
+            }
+            post.copy(
+                author = author,
+                userId = if (author.id > 0L) author.id else post.userId,
+                event = updatedEvent,
+                sharedPost = updatedShared
+            )
         }
     }
 
@@ -683,33 +740,64 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshFeed() {
-        fetchPeopleYouMayKnow()
-        fetchLiveUsers()
-        if (_uiState.value.products.isEmpty()) {
+    fun refreshFeed(forceRefresh: Boolean = false) {
+        val currentState = _uiState.value
+        val isUserLoggedIn = currentState.isLoggedIn && !currentState.isGuest
+        val activeUid = if (isUserLoggedIn) currentState.currentUser.id else 0L
+        val feedCacheKey = if (activeUid > 0L) FeedDiskCache.feedKey(activeUid) else FeedDiskCache.guestPostsKey()
+
+        if (forceRefresh || currentState.peopleYouMayKnow.isEmpty()) {
+            fetchPeopleYouMayKnow()
+        }
+        if (forceRefresh || currentState.users.isEmpty()) {
+            fetchLiveUsers()
+        }
+        if (currentState.products.isEmpty()) {
             refreshLiveProducts()
         }
-        if (_uiState.value.groups.isEmpty()) {
+        if (currentState.groups.isEmpty()) {
             refreshGroups()
         }
-        launchSafe {
-            BackgroundsApiService.fetchBackgrounds(
-                getApplication<Application>().applicationContext,
-                forceRefresh = true
-            )
+        if (forceRefresh) {
+            launchSafe {
+                BackgroundsApiService.fetchBackgrounds(
+                    getApplication<Application>().applicationContext,
+                    forceRefresh = true
+                )
+            }
         }
         launchSafe {
-            _uiState.update { it.copy(isFeedLoading = true) }
-            val isUserLoggedIn = _uiState.value.isLoggedIn && !_uiState.value.isGuest
-            val livePosts = if (isUserLoggedIn) {
-                // Logged in feed fetches live data from api/feeds
-                PostsApiService.fetchFeedPosts(userId = _uiState.value.currentUser.id)
-            } else {
-                // Non-logged in feed fetches from api/posts
-                PostsApiService.fetchPublicPosts()
+            // Hydrate from persistent disk cache immediately if feed is currently empty
+            if (_uiState.value.posts.isEmpty()) {
+                val cached = PostsApiService.loadCachedFeedPosts(activeUid.takeIf { it > 0L })
+                if (cached.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            posts = applySavedFlags(cached, state.savedPostIds),
+                            isFeedLoading = false
+                        )
+                    }
+                }
             }
-            val currentUid = if (isUserLoggedIn) _uiState.value.currentUser.id else 0L
-            val myFollowData = if (currentUid > 0L) UserApiService.fetchUserFollowData(currentUid) else null
+
+            // Skip redundant DB query if cache is fresh and not dirty (unless user pulled to refresh)
+            if (!forceRefresh && FeedDiskCache.isFresh(feedCacheKey, FeedDiskCache.FEED_FRESH_TTL_MS) && _uiState.value.posts.isNotEmpty()) {
+                _uiState.update { it.copy(isFeedLoading = false) }
+                return@launchSafe
+            }
+
+            if (_uiState.value.posts.isEmpty() || forceRefresh) {
+                _uiState.update { it.copy(isFeedLoading = true) }
+            }
+
+            val livePosts = if (isUserLoggedIn) {
+                // Logged in feed fetches mixed content from /api/feeds (with ETag/304 + FeedDiskCache)
+                PostsApiService.fetchFeedPosts(userId = activeUid, forceRefresh = forceRefresh)
+            } else {
+                // Guest feed fetches mixed content from /api/posts (with ETag/304 + FeedDiskCache)
+                PostsApiService.fetchPublicPosts(forceRefresh = forceRefresh)
+            }
+            val myFollowData = if (activeUid > 0L) UserApiService.fetchUserFollowData(activeUid) else null
             val myFollowingSet = myFollowData?.following?.toSet() ?: emptySet()
 
             val currentUsers = _uiState.value.users.map { u ->
@@ -762,7 +850,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             SmartNavigationCache.markScreenRefreshed("FEED")
             enrichedPosts.forEach { SmartNavigationCache.cachePost(it) }
 
-            // Check for missing authors whose ID is > 0 but not yet in cached users
+            // Light author backfill (capped to 6 missing authors to protect DB read budget)
             val missingUserIds = enrichedPosts
                 .map { if (it.userId > 0L) it.userId else it.author.id }
                 .filter { it > 0L && currentUsers.none { u -> u.id == it } }
@@ -770,7 +858,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
             if (missingUserIds.isNotEmpty()) {
                 val fetchedUsers = mutableListOf<User>()
-                for (uid in missingUserIds.take(15)) {
+                for (uid in missingUserIds.take(6)) {
                     val u = UserApiService.fetchUserById(uid)
                     if (u != null) {
                         fetchedUsers.add(u)
@@ -788,12 +876,33 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun fetchUserProfilePosts(userId: Long, showLoadingIndicator: Boolean = true) {
+    fun fetchUserProfilePosts(userId: Long, showLoadingIndicator: Boolean = true, forceRefresh: Boolean = false) {
         launchSafe {
+            val cacheKey = FeedDiskCache.userPostsKey(userId)
+            // Instant hydration from persistent disk cache
+            if (_uiState.value.userProfilePosts[userId].isNullOrEmpty()) {
+                val diskCached = PostsApiService.loadCachedUserPosts(userId)
+                if (diskCached.isNotEmpty()) {
+                    val enrichedDisk = applySavedFlags(enrichPostsWithAuthors(diskCached, _uiState.value.users), _uiState.value.savedPostIds)
+                    _uiState.update { state ->
+                        state.copy(
+                            userProfilePosts = state.userProfilePosts + (userId to applySavedFlags(enrichedDisk, state.savedPostIds)),
+                            isProfilePostsLoading = false
+                        )
+                    }
+                }
+            }
+
+            if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.USER_POSTS_FRESH_TTL_MS) &&
+                !_uiState.value.userProfilePosts[userId].isNullOrEmpty()
+            ) {
+                return@launchSafe
+            }
+
             if (showLoadingIndicator && (_uiState.value.userProfilePosts[userId].isNullOrEmpty())) {
                 _uiState.update { it.copy(isProfilePostsLoading = true) }
             }
-            val userPosts = PostsApiService.fetchUserPosts(userId)
+            val userPosts = PostsApiService.fetchUserPosts(userId, forceRefresh = forceRefresh)
             val currentUsers = _uiState.value.users
             val enriched = applySavedFlags(enrichPostsWithAuthors(userPosts, currentUsers), _uiState.value.savedPostIds)
             SmartNavigationCache.cacheProfilePosts(userId, enriched)
@@ -808,12 +917,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshLiveProducts() {
+    fun refreshLiveProducts(forceRefresh: Boolean = false) {
         launchSafe {
             if (_uiState.value.products.isEmpty()) {
                 _uiState.update { it.copy(isProductsLoading = true) }
             }
-            val rawProducts = MarketplaceApiService.fetchLiveProducts()
+            val rawProducts = MarketplaceApiService.fetchLiveProducts(forceRefresh = forceRefresh)
             val liveProducts = enrichProductsWithSellers(rawProducts, _uiState.value.users)
             SmartNavigationCache.cacheProducts(liveProducts)
             _uiState.update { state ->
@@ -826,10 +935,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshLiveEvents() {
+    fun refreshLiveEvents(forceRefresh: Boolean = false) {
         launchSafe {
             val uid = if (_uiState.value.isLoggedIn && !_uiState.value.isGuest) _uiState.value.currentUser.id else null
-            val liveEvents = EventsApiService.fetchLiveEvents(uid)
+            val liveEvents = EventsApiService.fetchLiveEvents(uid, forceRefresh = forceRefresh)
             if (liveEvents.isNotEmpty()) {
                 val enriched = enrichEventsWithOrganizers(liveEvents, _uiState.value.users)
                 SmartNavigationCache.markScreenRefreshed("EVENTS")
@@ -2787,13 +2896,20 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
         val isProd = post.product != null || post.postType == "product" || post.postType == "marketplace"
         val isMusic = post.song != null || post.postType == "music" || post.postType == "song"
-        val isEvent = post.event != null || post.postType == "event"
+        val isEvent = post.event != null ||
+            post.postType == "event" ||
+            post.postType == "event_share" ||
+            post.sharedPost?.event != null ||
+            post.sharedPost?.postType == "event"
         val pid = post.product?.id ?: post.id
         val sid = post.song?.id ?: post.id.toString()
-        val eid = post.event?.id ?: post.id
+        val eid = post.event?.id ?: post.sharedPost?.event?.id ?: post.id
 
         _uiState.update { state ->
             val updatedPosts = state.posts.map { p ->
+                if (isMatchingPostTarget(p, post)) p.copy(sharesCount = p.sharesCount + 1) else p
+            }
+            val updatedHashtagPosts = state.hashtagPosts.map { p ->
                 if (isMatchingPostTarget(p, post)) p.copy(sharesCount = p.sharesCount + 1) else p
             }
             val updatedVideoPosts = state.videoPosts.map { p ->
@@ -2816,6 +2932,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             }
             state.copy(
                 posts = updatedPosts,
+                hashtagPosts = updatedHashtagPosts,
                 videoPosts = updatedVideoPosts,
                 userProfilePosts = updatedProfilePosts,
                 events = updatedEvents,
@@ -2823,6 +2940,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 songs = updatedSongs,
                 selectedPostForComments = updatedSel
             )
+        }
+        if (isEvent) {
+            FeedDiskCache.markAllEventsDirty()
+        }
+        if (isProd) {
+            FeedDiskCache.markAllProductsDirty()
         }
 
         viewModelScope.launch {
@@ -2832,9 +2955,39 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 destination = destination,
                 message = message
             )
+            if (!liveShare.success) {
+                // Revert optimistic increment when server reports failure
+                _uiState.update { state ->
+                    val revertedCount = post.sharesCount
+                    state.copy(
+                        posts = state.posts.map { p -> if (isMatchingPostTarget(p, post)) p.copy(sharesCount = revertedCount) else p },
+                        hashtagPosts = state.hashtagPosts.map { p -> if (isMatchingPostTarget(p, post)) p.copy(sharesCount = revertedCount) else p },
+                        videoPosts = state.videoPosts.map { p -> if (isMatchingPostTarget(p, post)) p.copy(sharesCount = revertedCount) else p },
+                        userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                            list.map { p -> if (isMatchingPostTarget(p, post)) p.copy(sharesCount = revertedCount) else p }
+                        },
+                        events = if (isEvent) state.events.map { ev -> if (ev.id == eid) ev.copy(sharesCount = revertedCount) else ev } else state.events,
+                        products = if (isProd) state.products.map { prod -> if (prod.id == pid) prod.copy(sharesCount = revertedCount) else prod } else state.products,
+                        songs = if (isMusic) state.songs.map { s -> if (s.id == sid) s.copy(stats = s.stats.copy(shares = revertedCount.toLong())) else s } else state.songs,
+                        selectedPostForComments = state.selectedPostForComments?.let { sel ->
+                            if (isMatchingPostTarget(sel, post)) sel.copy(sharesCount = revertedCount) else sel
+                        }
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    liveShare.error ?: "Unable to share right now. Please try again.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
             _uiState.update { state ->
-                val finalSharesCount = liveShare.sharesCount ?: (post.sharesCount + 1)
+                val finalSharesCount = liveShare.sharesCount
                 val updatedPosts = state.posts.map { p ->
+                    if (isMatchingPostTarget(p, post)) p.copy(sharesCount = finalSharesCount) else p
+                }
+                val updatedHashtagPosts = state.hashtagPosts.map { p ->
                     if (isMatchingPostTarget(p, post)) p.copy(sharesCount = finalSharesCount) else p
                 }
                 val updatedVideoPosts = state.videoPosts.map { p ->
@@ -2852,84 +3005,317 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 val updatedSongs = if (isMusic) {
                     state.songs.map { s -> if (s.id == sid) s.copy(stats = s.stats.copy(shares = finalSharesCount.toLong())) else s }
                 } else state.songs
+                val updatedSel = state.selectedPostForComments?.let { sel ->
+                    if (isMatchingPostTarget(sel, post)) sel.copy(sharesCount = finalSharesCount) else sel
+                }
                 val withSharedPost = if (liveShare.newPost != null && destination == "feed") {
                     val shared = enrichPostsWithAuthors(listOf(liveShare.newPost), state.users).firstOrNull() ?: liveShare.newPost
                     listOf(shared) + updatedPosts.filter { it.id != shared.id }
                 } else updatedPosts
                 state.copy(
                     posts = withSharedPost,
+                    hashtagPosts = updatedHashtagPosts,
                     videoPosts = updatedVideoPosts,
                     userProfilePosts = updatedProfilePosts,
                     events = updatedEvents,
                     products = updatedProducts,
-                    songs = updatedSongs
+                    songs = updatedSongs,
+                    selectedPostForComments = updatedSel
                 )
+            }
+            if (isEvent && destination == "feed") {
+                Toast.makeText(getApplication(), "Event shared to feed", Toast.LENGTH_SHORT).show()
+                FeedDiskCache.markAllFeedsDirty()
+                refreshFeed(forceRefresh = true)
             }
         }
     }
 
-    fun deletePost(postId: Long) {
-        val post = _uiState.value.posts.find { it.id == postId }
-            ?: _uiState.value.userProfilePosts.values.asSequence().flatten().find { it.id == postId }
+    private fun resolvePostById(postId: Long): Post? {
+        val s = _uiState.value
+        return s.posts.find { it.id == postId }
+            ?: s.hashtagPosts.find { it.id == postId }
+            ?: s.userProfilePosts.values.asSequence().flatten().find { it.id == postId }
+            ?: s.videoPosts.find { it.id == postId }
+            ?: s.selectedPostForComments?.takeIf { it.id == postId }
+            ?: s.events.find { it.id == postId }?.toPost()
+            ?: s.products.find { it.id == postId }?.toPost()
+    }
+
+    /**
+     * Local-only removal after a verified backend DELETE (avoids double network calls).
+     */
+    fun removeDeletedPostLocally(postId: Long, item: Post? = null) {
+        val post = item ?: resolvePostById(postId)
         val pid = post?.product?.id ?: postId
+        val eid = post?.event?.id ?: postId
+        val sid = post?.story?.id ?: postId
+        val isProduct = post?.product != null || post?.postType == "product"
+        val isEvent = post?.event != null || post?.postType == "event"
+        val isStory = post?.story != null || post?.postType == "story"
+        val isGroupPost = post?.postType == "group_post"
+        val songId = post?.song?.id
+
         SmartNavigationCache.invalidatePost(postId)
-        if (post?.product != null || post?.postType == "product") {
-            SmartNavigationCache.invalidateProduct(pid)
-        }
+        FeedDiskCache.recordPostDeleted(postId)
+        if (isProduct) SmartNavigationCache.invalidateProduct(pid)
+
         _uiState.update { state ->
             state.copy(
-                posts = state.posts.filterNot { it.id == postId },
-                hashtagPosts = state.hashtagPosts.filterNot { it.id == postId },
+                posts = state.posts.filterNot { it.id == postId || (isProduct && it.product?.id == pid) || (isEvent && it.event?.id == eid) || (isStory && it.story?.id == sid) },
+                hashtagPosts = state.hashtagPosts.filterNot { it.id == postId || (isProduct && it.product?.id == pid) || (isEvent && it.event?.id == eid) },
                 hashtagDiscussions = state.hashtagDiscussions.filterNot { it.parentPost.id == postId },
-                userProfilePosts = state.userProfilePosts.mapValues { (_, list) -> list.filterNot { it.id == postId } },
-                products = if (post?.product != null || post?.postType == "product") state.products.filterNot { it.id == pid } else state.products
+                videoPosts = state.videoPosts.filterNot { it.id == postId },
+                groupPosts = if (isGroupPost) state.groupPosts.filterNot { it.id == postId } else state.groupPosts,
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.filterNot { it.id == postId || (isProduct && it.product?.id == pid) || (isEvent && it.event?.id == eid) }
+                },
+                products = if (isProduct) state.products.filterNot { it.id == pid } else state.products,
+                events = if (isEvent) state.events.filterNot { it.id == eid } else state.events,
+                stories = if (isStory) state.stories.filterNot { it.id == sid } else state.stories,
+                selectedStory = if (isStory && state.selectedStory?.id == sid) null else state.selectedStory,
+                songs = if (!songId.isNullOrBlank()) state.songs.filterNot { it.id == songId } else state.songs,
+                currentAudioTrack = if (!songId.isNullOrBlank() && state.currentAudioTrack?.id == songId) null else state.currentAudioTrack,
+                selectedPostForComments = if (state.selectedPostForComments?.id == postId) null else state.selectedPostForComments,
+                selectedProductForDetail = if (isProduct && state.selectedProductForDetail?.id == pid) null else state.selectedProductForDetail
             )
         }
-        if (post != null && (post.product != null || post.postType == "product")) {
-            viewModelScope.launch {
-                MarketplaceApiService.deleteProduct(pid, _uiState.value.currentUser.id)
+        refreshActiveHashtagIfNeeded()
+    }
+
+    /**
+     * Local-only merge after a verified backend PATCH/PUT (avoids double network calls).
+     */
+    fun applyUpdatedPost(updatedPost: Post) {
+        val postId = updatedPost.id
+        val updatedEvent = updatedPost.event
+        val updatedProduct = updatedPost.product
+        val isGroupPost = updatedPost.postType == "group_post"
+        FeedDiskCache.recordPostUpdated(updatedPost)
+        _uiState.update { state ->
+            state.copy(
+                posts = state.posts.map { if (it.id == postId) updatedPost else it },
+                hashtagPosts = state.hashtagPosts.map { if (it.id == postId) updatedPost else it },
+                videoPosts = state.videoPosts.map { if (it.id == postId) updatedPost else it },
+                groupPosts = if (isGroupPost) {
+                    state.groupPosts.map { gp ->
+                        if (gp.id == postId) gp.copy(
+                            content = updatedPost.content,
+                            imageUrls = updatedPost.mediaUrls,
+                            mediaTypes = updatedPost.mediaTypes,
+                            mediaMeta = updatedPost.mediaMeta
+                        ) else gp
+                    }
+                } else state.groupPosts,
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { if (it.id == postId) updatedPost else it }
+                },
+                events = if (updatedEvent != null) {
+                    state.events.map { if (it.id == updatedEvent.id) updatedEvent else it }
+                } else state.events,
+                products = if (updatedProduct != null) {
+                    state.products.map { if (it.id == updatedProduct.id) updatedProduct else it }
+                } else state.products,
+                selectedPostForComments = if (state.selectedPostForComments?.id == postId) updatedPost else state.selectedPostForComments,
+                selectedProductForDetail = if (updatedProduct != null && state.selectedProductForDetail?.id == updatedProduct.id) updatedProduct else state.selectedProductForDetail
+            )
+        }
+        refreshActiveHashtagIfNeeded()
+    }
+
+    fun deletePost(postId: Long) {
+        val snapshot = _uiState.value
+        val post = resolvePostById(postId)
+        val pid = post?.product?.id ?: postId
+        val eid = post?.event?.id ?: postId
+        val sid = post?.story?.id ?: postId
+        val isProduct = post?.product != null || post?.postType == "product"
+        val isEvent = post?.event != null || post?.postType == "event"
+        val isSong = post?.song != null || post?.postType == "music"
+        val isStory = post?.story != null || post?.postType == "story"
+        val isGroupPost = post?.postType == "group_post"
+        val uid = snapshot.currentUser.id
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
+
+        removeDeletedPostLocally(postId, post)
+
+        viewModelScope.launch {
+            val result = when {
+                isProduct -> {
+                    FeedDiskCache.markAllProductsDirty()
+                    MarketplaceApiService.deleteProductWithResult(pid, uid, token)
+                }
+                isEvent -> {
+                    FeedDiskCache.markAllEventsDirty()
+                    EventsApiService.deleteEvent(eid, uid, token)
+                }
+                isSong && post?.song != null -> SongsApiService.deleteSongWithResult(post.song.id, uid, token)
+                isStory -> {
+                    FeedDiskCache.markAllStoriesDirty()
+                    StoriesApiService.deleteStoryWithResult(sid, uid, token)
+                }
+                isGroupPost -> GroupsApiService.deleteGroupPostWithResult(postId, uid, token)
+                else -> PostsApiService.deletePost(postId, uid, token)
             }
-        } else if (post?.song != null) {
-            deleteUploadedSong(post.song.id)
+            if (!result.success) {
+                // Roll back all affected lists on failure
+                _uiState.update { state ->
+                    state.copy(
+                        posts = snapshot.posts,
+                        hashtagPosts = snapshot.hashtagPosts,
+                        hashtagDiscussions = snapshot.hashtagDiscussions,
+                        videoPosts = snapshot.videoPosts,
+                        groupPosts = snapshot.groupPosts,
+                        userProfilePosts = snapshot.userProfilePosts,
+                        products = snapshot.products,
+                        events = snapshot.events,
+                        stories = snapshot.stories,
+                        selectedStory = snapshot.selectedStory,
+                        songs = snapshot.songs,
+                        currentAudioTrack = snapshot.currentAudioTrack
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete item",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
     fun deleteProductListing(productId: Long) {
+        val snapshot = _uiState.value
+        val uid = snapshot.currentUser.id
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
         SmartNavigationCache.invalidateProduct(productId)
         _uiState.update { state ->
             state.copy(
                 posts = state.posts.filterNot { (it.product?.id == productId) || (it.postType == "product" && it.id == productId) },
+                hashtagPosts = state.hashtagPosts.filterNot { (it.product?.id == productId) || (it.postType == "product" && it.id == productId) },
                 userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
                     list.filterNot { (it.product?.id == productId) || (it.postType == "product" && it.id == productId) }
                 },
-                products = state.products.filterNot { it.id == productId }
+                products = state.products.filterNot { it.id == productId },
+                selectedProductForDetail = if (state.selectedProductForDetail?.id == productId) null else state.selectedProductForDetail
             )
         }
         viewModelScope.launch {
-            MarketplaceApiService.deleteProduct(productId, _uiState.value.currentUser.id)
+            FeedDiskCache.markAllProductsDirty()
+            val result = MarketplaceApiService.deleteProductWithResult(productId, uid, token)
+            if (!result.success) {
+                _uiState.update { state ->
+                    state.copy(
+                        posts = snapshot.posts,
+                        hashtagPosts = snapshot.hashtagPosts,
+                        userProfilePosts = snapshot.userProfilePosts,
+                        products = snapshot.products,
+                        selectedProductForDetail = snapshot.selectedProductForDetail
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete product",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
     fun editPost(postId: Long, newContent: String) {
-        val post = _uiState.value.posts.find { it.id == postId }
+        val snapshot = _uiState.value
+        val post = resolvePostById(postId)
         val pid = post?.product?.id ?: postId
+        val eid = post?.event?.id ?: postId
+        val isProduct = post?.product != null || post?.postType == "product"
+        val isEvent = post?.event != null || post?.postType == "event"
+        val isGroupPost = post?.postType == "group_post"
+        val uid = snapshot.currentUser.id
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
+
         _uiState.update { state ->
-            val updated = state.posts.map { p ->
-                if (p.id == postId) p.copy(content = newContent) else p
-            }
-            val updatedProducts = state.products.map { prod ->
-                if (prod.id == pid) prod.copy(description = newContent) else prod
-            }
             state.copy(
-                posts = updated,
+                posts = state.posts.map { p -> if (p.id == postId) p.copy(content = newContent) else p },
                 hashtagPosts = state.hashtagPosts.map { p -> if (p.id == postId) p.copy(content = newContent) else p },
-                products = updatedProducts
+                videoPosts = state.videoPosts.map { p -> if (p.id == postId) p.copy(content = newContent) else p },
+                groupPosts = if (isGroupPost) state.groupPosts.map { gp -> if (gp.id == postId) gp.copy(content = newContent) else gp } else state.groupPosts,
+                userProfilePosts = state.userProfilePosts.mapValues { (_, list) ->
+                    list.map { p -> if (p.id == postId) p.copy(content = newContent) else p }
+                },
+                products = if (isProduct) state.products.map { prod -> if (prod.id == pid) prod.copy(description = newContent) else prod } else state.products,
+                events = if (isEvent) state.events.map { ev -> if (ev.id == eid) ev.copy(description = newContent) else ev } else state.events
             )
         }
         refreshActiveHashtagIfNeeded()
-        if (post != null && (post.product != null || post.postType == "product")) {
-            viewModelScope.launch {
-                MarketplaceApiService.updateProduct(pid, mapOf("description" to newContent))
+
+        viewModelScope.launch {
+            val result = when {
+                isProduct -> {
+                    val payload = org.json.JSONObject().apply {
+                        put("user_id", uid)
+                        put("seller_id", uid)
+                        put("description", newContent)
+                    }
+                    FeedDiskCache.markAllProductsDirty()
+                    MarketplaceApiService.updateProductWithResult(pid, uid, payload, token)
+                }
+                isEvent -> {
+                    val payload = org.json.JSONObject().apply {
+                        put("user_id", uid)
+                        put("description", newContent)
+                    }
+                    FeedDiskCache.markAllEventsDirty()
+                    EventsApiService.updateEvent(eid, uid, payload, token)
+                }
+                isGroupPost -> {
+                    val existingGp = snapshot.groupPosts.find { it.id == postId }
+                    val payload = if (existingGp != null) {
+                        GroupsApiService.buildGroupPostUpdatePayload(uid, existingGp.copy(content = newContent))
+                    } else {
+                        org.json.JSONObject().apply {
+                            put("user_id", uid)
+                            put("content", newContent)
+                            put("job_title", post?.jobTitle ?: org.json.JSONObject.NULL)
+                            put("company", post?.company ?: org.json.JSONObject.NULL)
+                            put("job_type", post?.jobType ?: org.json.JSONObject.NULL)
+                            put("salary", post?.salary ?: org.json.JSONObject.NULL)
+                            put("street", org.json.JSONObject.NULL)
+                            put("district", org.json.JSONObject.NULL)
+                            put("region", org.json.JSONObject.NULL)
+                            put("country", org.json.JSONObject.NULL)
+                            put("location", post?.location ?: org.json.JSONObject.NULL)
+                            put("application_type", org.json.JSONObject.NULL)
+                            put("application_value", post?.applicationValue ?: org.json.JSONObject.NULL)
+                            put("expiry_date", org.json.JSONObject.NULL)
+                        }
+                    }
+                    GroupsApiService.updateGroupPost(postId, uid, payload, token)
+                }
+                else -> {
+                    val payload = org.json.JSONObject().apply {
+                        put("user_id", uid)
+                        put("content", newContent)
+                    }
+                    PostsApiService.updatePost(postId, uid, payload, token)
+                }
+            }
+            if (!result.success) {
+                _uiState.update { state ->
+                    state.copy(
+                        posts = snapshot.posts,
+                        hashtagPosts = snapshot.hashtagPosts,
+                        videoPosts = snapshot.videoPosts,
+                        groupPosts = snapshot.groupPosts,
+                        userProfilePosts = snapshot.userProfilePosts,
+                        products = snapshot.products,
+                        events = snapshot.events
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to save changes",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
@@ -3095,6 +3481,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         userProfilePosts = userProfilePosts
                     )
                 }
+                FeedDiskCache.markAllProductsDirty()
 
                 // 5. Success
                 _uiState.update { state ->
@@ -3232,6 +3619,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     state.copy(events = updatedEvents, posts = updatedPosts)
                 }
+                FeedDiskCache.markAllEventsDirty()
             } else {
                 // Rollback to previous state
                 _uiState.update { state ->
@@ -3377,6 +3765,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     creator = currentUser,
                     groupId = groupId
                 )
+                FeedDiskCache.markAllEventsDirty()
 
                 val newEvent = createdEvent ?: Event(
                     id = System.currentTimeMillis(),
@@ -3607,11 +3996,16 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         refreshConversations(silent = cachedConvos.isNotEmpty())
         refreshFollowing()
 
-        // 3. Start recurring jobs
+        // 3. Start foreground-aware, database-saving recurring jobs
         conversationsPollJob?.cancel()
         conversationsPollJob = viewModelScope.launch {
             while (true) {
-                delay(7000)
+                AppForegroundState.awaitForeground()
+                val curScreen = _uiState.value.currentScreen
+                // Active Messages screen polls every 12s; other tabs poll lazily every 60s
+                val intervalMs = if (curScreen == Screen.MESSAGES) 12_000L else 60_000L
+                delay(intervalMs)
+                AppForegroundState.awaitForeground()
                 if (_uiState.value.isLoggedIn && !_uiState.value.isGuest) {
                     refreshConversations(silent = true)
                 }
@@ -3620,13 +4014,18 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
         heartbeatJob?.cancel()
         heartbeatJob = viewModelScope.launch {
+            var lastBeatMs = 0L
             while (true) {
-                delay(15000)
+                AppForegroundState.awaitForeground()
+                val now = System.currentTimeMillis()
                 val curUid = _uiState.value.currentUser.id
-                val token = UserSessionManager.getAuthToken(context)
-                if (curUid > 0L) {
+                if (curUid > 0L && _uiState.value.isLoggedIn && !_uiState.value.isGuest && (now - lastBeatMs) >= 60_000L) {
+                    val token = UserSessionManager.getAuthToken(context)
                     MessagesApiService.sendHeartbeat(curUid, token)
+                    lastBeatMs = System.currentTimeMillis()
                 }
+                // 75s foreground-only presence heartbeat (~80% fewer DB writes, 0 writes in background)
+                delay(75_000L)
             }
         }
 
@@ -3634,11 +4033,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         incomingCallJob = viewModelScope.launch {
             var missedRingPolls = 0
             while (true) {
+                AppForegroundState.awaitForeground()
                 val curUid = _uiState.value.currentUser.id
                 val token = UserSessionManager.getAuthToken(context)
                 val curState = _uiState.value
+                val active = curState.activeCall
                 if (curUid > 0L && curState.isLoggedIn && !curState.isGuest) {
-                    val active = curState.activeCall
                     if (active == null || active.phase == "incoming") {
                         try {
                             val inc = MessagesApiService.pollIncomingCall(curUid, token)
@@ -3662,7 +4062,16 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         missedRingPolls = 0
                     }
                 }
-                delay(750)
+                // Adaptive database-saving interval:
+                // - 1.5s only while an incoming call is actively ringing
+                // - 5s while on Messages screen
+                // - 20s idle in foreground (FCM wakes incoming calls instantly; paused in background)
+                val pollDelayMs = when {
+                    _uiState.value.activeCall?.phase == "incoming" -> 1_500L
+                    _uiState.value.currentScreen == Screen.MESSAGES -> 5_000L
+                    else -> 20_000L
+                }
+                delay(pollDelayMs)
             }
         }
     }
@@ -3983,6 +4392,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 ?: conv.id.toLongOrNull()
 
             while (true) {
+                AppForegroundState.awaitForeground()
                 if (uid > 0 && otherId > 0) {
                     try {
                         // 1. If conversation ID is unknown, resolve from /api/messages/conversations
@@ -4755,7 +5165,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         notificationsPollJob?.cancel()
         notificationsPollJob = viewModelScope.launch {
             while (true) {
-                delay(20000) // Exactly matches web App.tsx 20s interval
+                AppForegroundState.awaitForeground()
+                delay(90_000L) // Foreground-only 90s check (instant refresh when bell is opened)
+                AppForegroundState.awaitForeground()
                 val curUid = _uiState.value.currentUser.id
                 if (curUid > 0L && _uiState.value.isLoggedIn && !_uiState.value.isGuest) {
                     refreshNotifications(silent = true)
@@ -5904,11 +6316,13 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isAppLoading = loading) }
     }
 
-    fun refreshStories() {
+    fun refreshStories(forceRefresh: Boolean = false) {
         launchSafe {
-            _uiState.update { it.copy(isStoriesLoading = true) }
+            if (_uiState.value.stories.isEmpty()) {
+                _uiState.update { it.copy(isStoriesLoading = true) }
+            }
             val viewerId = _uiState.value.currentUser.id
-            val liveStories = StoriesApiService.fetchStories(viewerId)
+            val liveStories = StoriesApiService.fetchStories(viewerId, forceRefresh = forceRefresh)
             _uiState.update { state ->
                 val updatedSelected = state.selectedStory?.let { sel ->
                     liveStories.find { it.id == sel.id } ?: sel
@@ -6080,6 +6494,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 duration = duration
             )
             if (created != null) {
+                FeedDiskCache.markAllStoriesDirty()
                 val finalStory = if (created.author.id == currentUserId && created.author.name.isBlank()) {
                     created.copy(author = _uiState.value.currentUser)
                 } else created
@@ -6092,7 +6507,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 onSuccess?.invoke()
             } else {
-                refreshStories()
+                refreshStories(forceRefresh = true)
                 _uiState.update { it.copy(isStoriesLoading = false) }
                 onError?.invoke("Failed to post story. Please try again.")
             }
@@ -6202,16 +6617,42 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteStory(storyId: Long) {
-        val currentUserId = _uiState.value.currentUser.id
+        val snapshot = _uiState.value
+        val currentUserId = snapshot.currentUser.id
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
         viewModelScope.launch {
             _uiState.update { state ->
-                val updated = state.stories.filter { it.id != storyId }
+                val updatedStories = state.stories.filter { it.id != storyId }
                 state.copy(
-                    stories = updated,
-                    selectedStory = if (state.selectedStory?.id == storyId) null else state.selectedStory
+                    stories = updatedStories,
+                    posts = state.posts.filterNot { it.story?.id == storyId || (it.postType == "story" && it.id == storyId) },
+                    selectedStory = if (state.selectedStory?.id == storyId) null else state.selectedStory,
+                    storyViewers = state.storyViewers - storyId,
+                    storyComments = state.storyComments - storyId,
+                    storyReactions = state.storyReactions - storyId
                 )
             }
-            StoriesApiService.deleteStory(storyId, currentUserId)
+            val result = StoriesApiService.deleteStoryWithResult(storyId, currentUserId, token)
+            if (result.success) {
+                FeedDiskCache.markAllStoriesDirty()
+                Toast.makeText(getApplication(), "Story deleted", Toast.LENGTH_SHORT).show()
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        stories = snapshot.stories,
+                        posts = snapshot.posts,
+                        selectedStory = snapshot.selectedStory,
+                        storyViewers = snapshot.storyViewers,
+                        storyComments = snapshot.storyComments,
+                        storyReactions = snapshot.storyReactions
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete story",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -6974,17 +7415,33 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteUploadedSong(songId: String) {
-        val uid = _uiState.value.currentUser.id
+        val snapshot = _uiState.value
+        val uid = snapshot.currentUser.id
         val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
         _uiState.update { state ->
             val updated = state.songs.filter { it.id != songId }
             state.copy(
                 songs = updated,
+                posts = state.posts.filterNot { it.song?.id == songId },
                 currentAudioTrack = if (state.currentAudioTrack?.id == songId) null else state.currentAudioTrack
             )
         }
         viewModelScope.launch {
-            SongsApiService.deleteSong(songId, uid, token)
+            val result = SongsApiService.deleteSongWithResult(songId, uid, token)
+            if (!result.success) {
+                _uiState.update { state ->
+                    state.copy(
+                        songs = snapshot.songs,
+                        posts = snapshot.posts,
+                        currentAudioTrack = snapshot.currentAudioTrack
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete song",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -7608,13 +8065,63 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun deleteGroupPost(postId: Long) {
-        val currentUserId = _uiState.value.currentUser.id
+    /**
+     * Local-only update after a verified PUT /api/group-posts?post_id=<id>
+     */
+    fun applyUpdatedGroupPost(updated: GroupPost) {
+        val group = _uiState.value.groups.find { it.id == updated.groupId }
+        val asFeedPost = updated.toPost(group)
         _uiState.update { state ->
-            state.copy(groupPosts = state.groupPosts.filter { it.id != postId })
+            state.copy(
+                groupPosts = state.groupPosts.map { if (it.id == updated.id) updated else it },
+                posts = state.posts.map { if (it.id == updated.id && it.postType == "group_post") asFeedPost else it },
+                hashtagPosts = state.hashtagPosts.map { if (it.id == updated.id && it.postType == "group_post") asFeedPost else it },
+                selectedPostForComments = if (state.selectedPostForComments?.id == updated.id && state.selectedPostForComments.postType == "group_post") asFeedPost else state.selectedPostForComments
+            )
         }
+        refreshActiveHashtagIfNeeded()
+    }
+
+    /**
+     * Local-only removal after a verified DELETE /api/group-posts?post_id=<id>&user_id=<uid>
+     */
+    fun removeDeletedGroupPostLocally(postId: Long) {
+        SmartNavigationCache.invalidatePost(postId)
+        _uiState.update { state ->
+            state.copy(
+                groupPosts = state.groupPosts.filterNot { it.id == postId },
+                posts = state.posts.filterNot { it.id == postId && it.postType == "group_post" },
+                hashtagPosts = state.hashtagPosts.filterNot { it.id == postId && it.postType == "group_post" },
+                selectedPostForComments = if (state.selectedPostForComments?.id == postId && state.selectedPostForComments.postType == "group_post") null else state.selectedPostForComments
+            )
+        }
+        refreshActiveHashtagIfNeeded()
+    }
+
+    fun deleteGroupPost(postId: Long) {
+        val snapshot = _uiState.value
+        val currentUserId = snapshot.currentUser.id
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
+        removeDeletedGroupPostLocally(postId)
         viewModelScope.launch {
-            GroupsApiService.deleteGroupPost(postId, currentUserId)
+            val result = GroupsApiService.deleteGroupPostWithResult(postId, currentUserId, token)
+            if (result.success) {
+                Toast.makeText(getApplication(), "Group post deleted", Toast.LENGTH_SHORT).show()
+            } else {
+                _uiState.update { state ->
+                    state.copy(
+                        groupPosts = snapshot.groupPosts,
+                        posts = snapshot.posts,
+                        hashtagPosts = snapshot.hashtagPosts,
+                        selectedPostForComments = snapshot.selectedPostForComments
+                    )
+                }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete group post",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -7919,7 +8426,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 currentScreen = Screen.FEED
             )
         }
-        refreshFeed()
+        FeedDiskCache.markAllFeedsDirty()
+        refreshFeed(forceRefresh = true)
         refreshStories()
         refreshLiveProducts()
         refreshGroups()
@@ -7955,7 +8463,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             }
             // Fetch live home feed for logged in user from /api/feeds?userId=<id>&limit=50
             loadSavedPostsForUser(liveUser.id)
-            refreshFeed()
+            FeedDiskCache.markAllFeedsDirty()
+            refreshFeed(forceRefresh = true)
             refreshStories()
             refreshLiveProducts()
             refreshGroups()
@@ -8093,14 +8602,27 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     // SOCIAL MENTIONS (@username) & HASHTAGS (#topic) SYSTEM
     // =========================================================================
 
-    fun getAllKnownUsers(): List<User> {
-        val state = _uiState.value
+    fun getAllKnownUsers(state: FeatheredUiState = _uiState.value): List<User> {
         val combined = LinkedHashMap<Long, User>()
         fun addUser(u: User?) {
             if (u != null && u.id > 0L) {
                 val existing = combined[u.id]
-                if (existing == null || (existing.profileImageUrl.isBlank() && u.profileImageUrl.isNotBlank())) {
+                if (existing == null) {
                     combined[u.id] = u
+                } else {
+                    val existingValid = isValidDisplayName(existing.name)
+                    val candidateValid = isValidDisplayName(u.name)
+                    val shouldReplace = (!existingValid && candidateValid) ||
+                        (existing.profileImageUrl.isBlank() && u.profileImageUrl.isNotBlank() && (!existingValid || candidateValid))
+                    if (shouldReplace) {
+                        combined[u.id] = existing.copy(
+                            name = if (candidateValid) u.name else existing.name,
+                            username = u.username.ifBlank { existing.username },
+                            profileImageUrl = u.profileImageUrl.ifBlank { existing.profileImageUrl },
+                            isVerified = existing.isVerified || u.isVerified,
+                            role = existing.role.ifBlank { u.role }
+                        )
+                    }
                 }
             }
         }
@@ -8117,8 +8639,106 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 c.replies.forEach { r -> addUser(r.author) }
             }
         }
+        state.userProfilePosts.values.forEach { list ->
+            list.forEach { p ->
+                addUser(p.author)
+                p.sharedPost?.let { addUser(it.author) }
+            }
+        }
+        state.stories.forEach { addUser(it.author) }
+        state.events.forEach { addUser(it.organizer) }
+        state.products.forEach { addUser(it.seller) }
         state.groupPosts.forEach { gp -> addUser(gp.author) }
         return combined.values.toList()
+    }
+
+    /**
+     * Enriches hashtag posts with known users and fetches any still-unresolved post owner
+     * profiles by userId so hashtag feeds always display the real post owner's name.
+     */
+    private suspend fun resolveHashtagPostAuthors(
+        posts: List<Post>,
+        state: FeatheredUiState
+    ): List<Post> {
+        if (posts.isEmpty()) return posts
+        val initialUsers = getAllKnownUsers(state)
+        val firstPass = enrichPostsWithAuthors(posts, initialUsers)
+
+        val missingIds = LinkedHashSet<Long>()
+        firstPass.forEach { post ->
+            val uid = if (post.userId > 0L) post.userId else post.author.id
+            if (uid > 0L && !isValidDisplayName(post.author.name)) {
+                missingIds.add(uid)
+            }
+            post.sharedPost?.let { sp ->
+                val spUid = if (sp.userId > 0L) sp.userId else sp.author.id
+                if (spUid > 0L && !isValidDisplayName(sp.author.name)) {
+                    missingIds.add(spUid)
+                }
+            }
+        }
+        if (missingIds.isEmpty()) return firstPass
+
+        val fetchedUsers = coroutineScope {
+            missingIds.take(15).map { uid ->
+                async(Dispatchers.IO) {
+                    SmartNavigationCache.getProfile(uid)?.data?.takeIf { isValidDisplayName(it.name) }
+                        ?: try {
+                            UserApiService.fetchUserById(uid)?.takeIf { isValidDisplayName(it.name) }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        ?: try {
+                            VideosApiService.fetchUser(uid)?.takeIf { isValidDisplayName(it.name) }
+                        } catch (_: Exception) {
+                            null
+                        }
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        if (fetchedUsers.isEmpty()) return firstPass
+
+        fetchedUsers.forEach { SmartNavigationCache.cacheProfile(it) }
+        _uiState.update { s ->
+            val fetchedById = fetchedUsers.associateBy { it.id }
+            val updatedExisting = s.users.map { existing -> fetchedById[existing.id] ?: existing }
+            val existingIds = updatedExisting.map { it.id }.toSet()
+            val brandNew = fetchedUsers.filter { it.id !in existingIds }
+            s.copy(users = updatedExisting + brandNew)
+        }
+
+        return enrichPostsWithAuthors(firstPass, initialUsers + fetchedUsers)
+    }
+
+    private fun mergeHashtagPostsPreservingAuthors(
+        localPosts: List<Post>,
+        remotePosts: List<Post>,
+        sort: String
+    ): List<Post> {
+        val localByKey = localPosts.associateBy { "${it.postType}:${it.id}" }
+        val mergedRemote = remotePosts.map { remote ->
+            val local = localByKey["${remote.postType}:${remote.id}"]
+            if (local != null && !isValidDisplayName(remote.author.name) && isValidDisplayName(local.author.name)) {
+                remote.copy(
+                    author = local.author,
+                    userId = if (local.userId > 0L) local.userId else remote.userId
+                )
+            } else if (local != null && remote.author.profileImageUrl.isBlank() && local.author.profileImageUrl.isNotBlank()) {
+                remote.copy(author = remote.author.copy(profileImageUrl = local.author.profileImageUrl))
+            } else {
+                remote
+            }
+        }
+        return (mergedRemote + localPosts)
+            .distinctBy { "${it.postType}:${it.id}" }
+            .let { list ->
+                if (sort.equals("popular", ignoreCase = true)) {
+                    list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
+                } else {
+                    list.sortedByDescending { it.id }
+                }
+            }
     }
 
     suspend fun searchUsersForMention(query: String): List<User> {
@@ -8278,16 +8898,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         groups = latestState.groups
                     )
                 }
-                val (freshLocal, freshDiscussions) = buildLocalHashtagMatches(canonical, sort, latestState)
-                val combined = (accessibleRemote + freshLocal)
-                    .distinctBy { "${it.postType}:${it.id}" }
-                    .let { list ->
-                        if (sort.equals("popular", ignoreCase = true)) {
-                            list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
-                        } else {
-                            list.sortedByDescending { it.id }
-                        }
-                    }
+                val enrichedRemote = resolveHashtagPostAuthors(accessibleRemote, latestState)
+                val refreshedState = _uiState.value
+                if (refreshedState.activeHashtag != canonical) return@launch
+                val (freshLocalRaw, freshDiscussions) = buildLocalHashtagMatches(canonical, sort, refreshedState)
+                val freshLocal = enrichPostsWithAuthors(freshLocalRaw, getAllKnownUsers(refreshedState))
+                val combined = mergeHashtagPostsPreservingAuthors(freshLocal, enrichedRemote, sort)
 
                 _uiState.update { s ->
                     if (s.activeHashtag != canonical) s
@@ -8355,16 +8971,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 val accessibleRemote = remotePage.filter { post ->
                     SocialEntityParser.isPostPubliclyAccessible(post, latestState.currentUser.id, latestState.groups)
                 }
-                val (freshLocal, freshDiscussions) = buildLocalHashtagMatches(canonical, normalizedSort, latestState)
-                val combined = (accessibleRemote + freshLocal)
-                    .distinctBy { "${it.postType}:${it.id}" }
-                    .let { list ->
-                        if (normalizedSort == "popular") {
-                            list.sortedByDescending { it.likesCount + it.commentsCount * 2 + it.sharesCount * 2 }
-                        } else {
-                            list.sortedByDescending { it.id }
-                        }
-                    }
+                val enrichedRemote = resolveHashtagPostAuthors(accessibleRemote, latestState)
+                val refreshedState = _uiState.value
+                if (refreshedState.activeHashtag != canonical || refreshedState.hashtagSort != normalizedSort) return@launch
+                val (freshLocalRaw, freshDiscussions) = buildLocalHashtagMatches(canonical, normalizedSort, refreshedState)
+                val freshLocal = enrichPostsWithAuthors(freshLocalRaw, getAllKnownUsers(refreshedState))
+                val combined = mergeHashtagPostsPreservingAuthors(freshLocal, enrichedRemote, normalizedSort)
                 _uiState.update { s ->
                     s.copy(
                         hashtagPosts = combined,
@@ -8404,8 +9016,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 val accessible = nextPage.filter { post ->
                     SocialEntityParser.isPostPubliclyAccessible(post, latestState.currentUser.id, latestState.groups)
                 }
-                val existingKeys = latestState.hashtagPosts.map { "${it.postType}:${it.id}" }.toSet()
-                val trulyNew = accessible.filter { "${it.postType}:${it.id}" !in existingKeys }
+                val enrichedAccessible = resolveHashtagPostAuthors(accessible, latestState)
+                val refreshedState = _uiState.value
+                if (refreshedState.activeHashtag != canonical) return@launch
+                val existingKeys = refreshedState.hashtagPosts.map { "${it.postType}:${it.id}" }.toSet()
+                val trulyNew = enrichedAccessible.filter { "${it.postType}:${it.id}" !in existingKeys }
 
                 _uiState.update { s ->
                     s.copy(

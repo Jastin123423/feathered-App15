@@ -35,6 +35,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.unera.social.data.EventsApiService
+import com.unera.social.data.GroupsApiService
+import com.unera.social.data.MarketplaceApiService
+import com.unera.social.data.PostsApiService
+import com.unera.social.data.SongsApiService
+import com.unera.social.data.StoriesApiService
+import com.unera.social.data.UserSessionManager
 import com.unera.social.model.Post
 import com.unera.social.model.User
 import com.unera.social.ui.theme.AppColors
@@ -43,14 +50,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
+ * Root-provided callbacks invoked AFTER PostMenu has already verified a backend PATCH or DELETE,
+ * allowing every screen (Feed, Profile, Video, Search, Hashtag, Events, Saved) to sync state
+ * cleanly without triggering duplicate network calls.
+ */
+val LocalOnPostUpdated = compositionLocalOf<((Post) -> Unit)?> { null }
+val LocalOnPostDeletedLocally = compositionLocalOf<((Post) -> Unit)?> { null }
+
+/**
  * PostMenu - Exact 1:1 counterpart of web PostMenu.tsx
  *
  * Implements:
  * - Ellipsis horizontal trigger button (fa-ellipsis-h / MoreHoriz)
  * - Contextual menu with align option
  * - Contextual labels (Product, Song, Story, Event, Post)
- * - Edit Post Modal
- * - Full-Page Delete Screen (#delete-post-fullpage-panel) with preview card & animated confirmation
+ * - Typed Edit Modal (Posts/Videos, Events, Products) wired to real PATCH APIs
+ * - Full-Page Delete Screen (#delete-post-fullpage-panel) wired to real DELETE APIs with error handling
  * - Copy Link with inline 'Link Copied!' green check feedback
  * - Report Post & Share Post integrations
  */
@@ -60,7 +75,9 @@ fun PostMenu(
     currentUser: User? = null,
     onShare: ((Post) -> Unit)? = null,
     onDeleteSuccess: ((Long) -> Unit)? = null,
+    onDeleteConfirmed: ((Long) -> Unit)? = null,
     onEditSuccess: ((Post) -> Unit)? = null,
+    onPostUpdated: ((Post) -> Unit)? = null,
     onHidePost: ((Long) -> Unit)? = null,
     onReportPost: ((Long, String) -> Unit)? = null,
     onPushMore: ((Post) -> Unit)? = null,
@@ -68,23 +85,37 @@ fun PostMenu(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val localOnPostUpdated = LocalOnPostUpdated.current
+    val localOnPostDeletedLocally = LocalOnPostDeletedLocally.current
 
     var open by remember { mutableStateOf(false) }
     var isEditModalOpen by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isDeleting by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
     var copiedLink by remember { mutableStateOf(false) }
 
     val itemId = item.id
-    val currentUserId = currentUser?.id
-    val itemOwnerId = item.author.id
+    val currentUserId: Long? = remember(currentUser?.id) {
+        currentUser?.id?.takeIf { it > 0L }
+            ?: UserSessionManager.getUserId(context).takeIf { it > 0L }
+    }
+    val itemOwnerId = remember(item) {
+        item.event?.organizer?.id?.takeIf { it > 0L }
+            ?: item.product?.seller?.id?.takeIf { it > 0L }
+            ?: item.song?.uploaderId?.takeIf { it > 0L }
+            ?: item.story?.author?.id?.takeIf { it > 0L }
+            ?: item.userId.takeIf { it > 0L }
+            ?: item.author.id
+    }
 
-    val isOwner = currentUserId != null && (currentUserId == itemOwnerId || currentUserId == 1L && itemOwnerId == 1L)
+    val isOwner = currentUserId != null && currentUserId > 0L && currentUserId == itemOwnerId
 
     val isEvent = item.postType == "event" || item.event != null
     val isSong = item.postType == "music" || item.song != null
     val isProduct = item.postType == "product" || item.product != null
-    val isStory = item.postType == "story"
+    val isStory = item.postType == "story" || item.story != null
+    val isGroupPost = item.postType == "group_post"
 
     val canEdit = isOwner && !isSong && !isStory
 
@@ -93,6 +124,7 @@ fun PostMenu(
         isSong -> "Song"
         isStory -> "Story"
         isEvent -> "Event"
+        isGroupPost -> "Group Post"
         else -> "Post"
     }
 
@@ -100,10 +132,64 @@ fun PostMenu(
         isProduct -> "MarketPoint Item"
         isEvent -> "Event"
         isSong -> "Song / Audio"
+        isStory -> "Story"
+        isGroupPost -> "Group Post"
         else -> "Feed Post"
     }
 
     val itemTitle = item.product?.title ?: item.event?.title ?: item.song?.title ?: item.sponsoredHeadline
+
+    fun executeRealDelete() {
+        val uid = currentUserId ?: 0L
+        if (uid <= 0L) {
+            deleteError = "Please sign in to delete this ${itemTypeName.lowercase()}."
+            return
+        }
+        deleteError = null
+        isDeleting = true
+        val token = UserSessionManager.getAuthToken(context)
+        coroutineScope.launch {
+            val result = when {
+                isProduct -> {
+                    val pid = item.product?.id ?: item.id
+                    MarketplaceApiService.deleteProductWithResult(pid, uid, token)
+                }
+                isEvent -> {
+                    val eid = item.event?.id ?: item.id
+                    EventsApiService.deleteEvent(eid, uid, token)
+                }
+                isSong -> {
+                    val sid = item.song?.id ?: item.id.toString()
+                    SongsApiService.deleteSongWithResult(sid, uid, token)
+                }
+                isStory -> {
+                    val storyId = item.story?.id ?: item.id
+                    StoriesApiService.deleteStoryWithResult(storyId, uid, token)
+                }
+                isGroupPost -> {
+                    GroupsApiService.deleteGroupPostWithResult(item.id, uid, token)
+                }
+                else -> {
+                    PostsApiService.deletePost(item.id, uid, token)
+                }
+            }
+            isDeleting = false
+            if (result.success) {
+                showDeleteConfirm = false
+                deleteError = null
+                when {
+                    localOnPostDeletedLocally != null -> localOnPostDeletedLocally.invoke(item)
+                    onDeleteConfirmed != null -> onDeleteConfirmed.invoke(itemId)
+                    else -> onDeleteSuccess?.invoke(itemId)
+                }
+                Toast.makeText(context, "$itemTypeName deleted successfully", Toast.LENGTH_SHORT).show()
+            } else {
+                val msg = result.error ?: "Failed to delete $itemTypeName"
+                deleteError = msg
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     Box(modifier = modifier) {
         // Three dot button (horizontal ellipsis matching web fa-ellipsis-h)
@@ -218,6 +304,7 @@ fun PostMenu(
                     },
                     onClick = {
                         open = false
+                        deleteError = null
                         showDeleteConfirm = true
                     },
                     modifier = Modifier.testTag("menu_delete_$itemId")
@@ -354,7 +441,10 @@ fun PostMenu(
     if (showDeleteConfirm) {
         Dialog(
             onDismissRequest = {
-                if (!isDeleting) showDeleteConfirm = false
+                if (!isDeleting) {
+                    showDeleteConfirm = false
+                    deleteError = null
+                }
             },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false,
@@ -381,7 +471,12 @@ fun PostMenu(
                     ) {
                         // Cancel button
                         TextButton(
-                            onClick = { if (!isDeleting) showDeleteConfirm = false },
+                            onClick = {
+                                if (!isDeleting) {
+                                    showDeleteConfirm = false
+                                    deleteError = null
+                                }
+                            },
                             colors = ButtonDefaults.textButtonColors(
                                 contentColor = if (AppColors.isLight) Color.White else Color(0xFF94A3B8)
                             ),
@@ -413,16 +508,7 @@ fun PostMenu(
 
                         // Top Delete button
                         Button(
-                            onClick = {
-                                isDeleting = true
-                                coroutineScope.launch {
-                                    delay(260)
-                                    showDeleteConfirm = false
-                                    isDeleting = false
-                                    onDeleteSuccess?.invoke(itemId)
-                                    Toast.makeText(context, "$itemTypeName deleted successfully", Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                            onClick = { executeRealDelete() },
                             enabled = !isDeleting,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFE11D48), // rose-600
@@ -515,7 +601,39 @@ fun PostMenu(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
 
-                        Spacer(modifier = Modifier.height(28.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        if (!deleteError.isNullOrBlank()) {
+                            Surface(
+                                color = Color(0xFFFB7185).copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color(0xFFFB7185).copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 560.dp)
+                                    .padding(bottom = 16.dp)
+                                    .testTag("delete_error_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = Color(0xFFE11D48),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = deleteError.orEmpty(),
+                                        color = AppColors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontFamily = InterFontFamily
+                                    )
+                                }
+                            }
+                        }
 
                         // Item Preview Card
                         Surface(
@@ -644,16 +762,7 @@ fun PostMenu(
                             }
 
                             Button(
-                                onClick = {
-                                    isDeleting = true
-                                    coroutineScope.launch {
-                                        delay(260)
-                                        showDeleteConfirm = false
-                                        isDeleting = false
-                                        onDeleteSuccess?.invoke(itemId)
-                                        Toast.makeText(context, "$itemTypeName deleted permanently", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                onClick = { executeRealDelete() },
                                 enabled = !isDeleting,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -703,265 +812,22 @@ fun PostMenu(
     }
 
     // ==========================================
-    // Edit Post Modal
+    // Edit Post / Event / Product Modal
     // ==========================================
     if (isEditModalOpen) {
         EditPostModal(
             post = item,
             currentUser = currentUser,
             onClose = { isEditModalOpen = false },
-            onSave = { updatedText: String ->
+            onSaveSuccess = { updatedPost: Post ->
                 isEditModalOpen = false
-                val updatedPost = item.copy(content = updatedText)
-                onEditSuccess?.invoke(updatedPost)
-                Toast.makeText(context, "Post updated successfully", Toast.LENGTH_SHORT).show()
+                when {
+                    localOnPostUpdated != null -> localOnPostUpdated.invoke(updatedPost)
+                    onPostUpdated != null -> onPostUpdated.invoke(updatedPost)
+                    else -> onEditSuccess?.invoke(updatedPost)
+                }
             }
         )
     }
 }
 
-/**
- * EditPostModal - Web-fidelity modal to edit post content
- */
-@Composable
-fun EditPostModal(
-    post: Post,
-    currentUser: User?,
-    onClose: () -> Unit,
-    onSave: (String) -> Unit
-) {
-    var textContent by remember { mutableStateOf(post.content) }
-    var isSaving by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
-
-    Dialog(
-        onDismissRequest = {
-            if (!isSaving) onClose()
-        },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppColors.scrim)
-                .padding(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = AppColors.bgCard,
-                border = BorderStroke(1.dp, AppColors.border),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    // Modal Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Edit Post",
-                            fontSize = 18.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppColors.textPrimary
-                        )
-
-                        IconButton(
-                            onClick = onClose,
-                            enabled = !isSaving,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close",
-                                tint = AppColors.textSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(
-                        color = AppColors.border,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-
-                    // User Profile Sub-row
-                    val user = currentUser ?: post.author
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AsyncImage(
-                            model = user.profileImageUrl,
-                            contentDescription = user.name,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, AppColors.border, CircleShape)
-                        )
-
-                        Column {
-                            Text(
-                                text = user.name,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
-                                color = AppColors.textPrimary
-                            )
-
-                            // Privacy pill
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppColors.bgChip)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Public,
-                                    contentDescription = null,
-                                    tint = AppColors.textSecondary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                                Text(
-                                    text = "Public",
-                                    fontSize = 11.sp,
-                                    color = AppColors.textSecondary,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Post Content Input
-                    OutlinedTextField(
-                        value = textContent,
-                        onValueChange = { textContent = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 140.dp, max = 240.dp)
-                            .testTag("edit_post_text_field"),
-                        textStyle = LocalTextStyle.current.copy(
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 15.sp
-                        ),
-                        placeholder = {
-                            Text(
-                                "What's on your mind?",
-                                color = AppColors.textMuted,
-                                fontSize = 15.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal
-                            )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = AppColors.textPrimary,
-                            unfocusedTextColor = AppColors.textPrimary,
-                            focusedContainerColor = AppColors.bgInput,
-                            unfocusedContainerColor = AppColors.bgInput,
-                            focusedBorderColor = AppColors.primaryBlue,
-                            unfocusedBorderColor = AppColors.border
-                        ),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-
-                    // Media preview (if exists)
-                    if (!post.mediaUrl.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(120.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, AppColors.border, RoundedCornerShape(8.dp))
-                        ) {
-                            AsyncImage(
-                                model = post.mediaUrl,
-                                contentDescription = "Attached media",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    // Bottom Action Buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = onClose,
-                            enabled = !isSaving,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, AppColors.borderStrong),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = AppColors.textBody
-                            )
-                        ) {
-                            Text(
-                                "Cancel",
-                                fontSize = 15.5.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                isSaving = true
-                                coroutineScope.launch {
-                                    delay(300)
-                                    isSaving = false
-                                    onSave(textContent.trim())
-                                }
-                            },
-                            enabled = !isSaving && textContent.isNotBlank(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("save_edit_post_btn"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AppColors.primaryBlue,
-                                contentColor = Color.White,
-                                disabledContainerColor = AppColors.bgChip,
-                                disabledContentColor = AppColors.textMuted
-                            )
-                        ) {
-                            if (isSaving) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = Color.White,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Text(
-                                    "Save Changes",
-                                    fontSize = 14.sp,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

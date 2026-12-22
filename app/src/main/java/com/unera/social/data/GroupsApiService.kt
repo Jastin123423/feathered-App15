@@ -522,24 +522,192 @@ object GroupsApiService {
         null
     }
 
-    // 13. Delete Group Post
-    suspend fun deleteGroupPost(postId: Long, userId: Long): Boolean = withContext(Dispatchers.IO) {
+    // 12b. Edit Group Post: PUT /api/group-posts?post_id=<postId>
+    // Backend ONLY accepts PUT (no PATCH) and reads user_id from JSON body only.
+    suspend fun updateGroupPost(
+        postId: Long,
+        userId: Long,
+        payload: JSONObject,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (postId <= 0L) return@withContext ApiActionResult(false, 400, "post_id is required")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 400, "user_id is required")
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL("$BASE_URL/api/group-posts?post_id=$postId&user_id=$userId")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "DELETE"
-                connectTimeout = 8000
-                readTimeout = 8000
+            payload.put("user_id", userId)
+
+            // Normalize visibility strictly to "private" or "public"
+            if (payload.has("visibility")) {
+                val vis = payload.optString("visibility", "public").lowercase().trim()
+                payload.put("visibility", if (vis == "private") "private" else "public")
+            }
+
+            // Sanitize media_url and media_urls (drop data: URIs or strings > 4000 chars)
+            if (payload.has("media_url") && !payload.isNull("media_url")) {
+                val u = payload.optString("media_url").trim()
+                if (u.startsWith("data:", ignoreCase = true) || u.length > 4000) {
+                    payload.put("media_url", JSONObject.NULL)
+                }
+            }
+            if (payload.has("media_urls") && !payload.isNull("media_urls")) {
+                val arr = payload.optJSONArray("media_urls")
+                if (arr != null) {
+                    val clean = JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i).trim()
+                        if (u.isNotBlank() && !u.startsWith("data:", ignoreCase = true) && u.length <= 4000) {
+                            clean.put(u)
+                        }
+                    }
+                    payload.put("media_urls", clean)
+                }
+            }
+
+            val url = URL("$BASE_URL/api/group-posts?post_id=$postId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "PUT"
+                doOutput = true
+                connectTimeout = 12000
+                readTimeout = 15000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
             }
             val code = conn.responseCode
-            conn.disconnect()
-            return@withContext code in 200..299
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to update group post")
         } catch (e: Exception) {
-            e.printStackTrace()
-            return@withContext false
+            ApiActionResult(false, 0, e.message ?: "Network error while updating group post")
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    /**
+     * Build a complete PUT /api/group-posts?post_id= JSON payload that always resends
+     * all 12 SQL-overwritten fields (job_title, company, job_type, salary, street, district,
+     * region, country, location, application_type, application_value, expiry_date) so none
+     * are accidentally wiped to null.
+     */
+    fun buildGroupPostUpdatePayload(
+        userId: Long,
+        post: GroupPost
+    ): JSONObject {
+        val cleanMediaUrls = post.imageUrls
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) && it.length <= 4000 }
+        val safeVisibility = if (post.visibility.equals("private", ignoreCase = true)) "private" else "public"
+        val normalizedAppType = when (post.applicationType?.lowercase()?.trim()) {
+            "email" -> "email"
+            "link" -> "link"
+            else -> null
+        }
+        val normalizedStatus = when (post.status.lowercase().trim()) {
+            "pending" -> "pending"
+            "sold" -> "sold"
+            else -> "available"
+        }
+        val normalizedCurrency = post.currency.trim().ifBlank { "USD" }
+
+        val metadataObj = JSONObject().apply {
+            // Always send all 12 fields so backend SQL UPDATE never wipes them to null
+            put("job_title", post.jobTitle?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("company", post.company?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("job_type", post.jobType?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("salary", post.salary?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("street", post.street?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("district", post.district?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("region", post.region?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("country", post.country?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("location", post.location?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("application_type", normalizedAppType ?: JSONObject.NULL)
+            put("application_value", post.applicationValue?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("expiry_date", post.expiryDate?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+
+            if (post.price != null) {
+                put("price", post.price)
+                put("currency", normalizedCurrency)
+                put("status", normalizedStatus)
+            }
+            if (!post.condition.isNullOrBlank()) put("condition", post.condition)
+            if (!post.artist.isNullOrBlank()) put("artist", post.artist)
+            if (!post.series.isNullOrBlank()) put("series", post.series)
+            if (!post.episode.isNullOrBlank()) put("episode", post.episode)
+            if (!post.duration.isNullOrBlank()) put("duration", post.duration)
+        }
+
+        val mediaTypesArr = JSONArray()
+        val mediaMetaArr = JSONArray()
+        cleanMediaUrls.forEachIndexed { idx, url ->
+            val mType = post.mediaTypes.getOrNull(idx)
+                ?: if (PostsApiService.isValidVideoUrl(url)) "video" else "image"
+            mediaTypesArr.put(mType)
+            val existingMeta = post.mediaMeta.getOrNull(idx)
+            mediaMetaArr.put(
+                JSONObject().apply {
+                    put("thumb", existingMeta?.thumb ?: existingMeta?.thumbnailUrl ?: url)
+                    put("feed", existingMeta?.feed ?: url)
+                    put("full", existingMeta?.full ?: url)
+                    put("type", mType)
+                }
+            )
+        }
+
+        return JSONObject().apply {
+            put("user_id", userId)
+            put("content", post.content.trim())
+            put("visibility", safeVisibility)
+            put("media_url", cleanMediaUrls.firstOrNull() ?: JSONObject.NULL)
+            put("media_urls", JSONArray(cleanMediaUrls))
+            put("media_types", mediaTypesArr)
+            put("media_meta", mediaMetaArr)
+            put("metadata", metadataObj)
+        }
+    }
+
+    // 13. Delete Group Post: DELETE /api/group-posts?post_id=<postId>&user_id=<userId>
+    // Backend reads user_id from query param ONLY (hard delete).
+    suspend fun deleteGroupPostWithResult(
+        postId: Long,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (postId <= 0L) return@withContext ApiActionResult(false, 400, "post_id is required")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 400, "user_id is required")
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$BASE_URL/api/group-posts?post_id=$postId&user_id=$userId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 10000
+                readTimeout = 12000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete group post")
+        } catch (e: Exception) {
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting group post")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun deleteGroupPost(postId: Long, userId: Long, token: String? = null): Boolean {
+        return deleteGroupPostWithResult(postId, userId, token).success
     }
 
     // 14. Like / React to Group Post
@@ -898,6 +1066,41 @@ object GroupsApiService {
         val applicationType = obj.optString("application_type").takeIf { it.isNotBlank() && it != "null" }
         val applicationValue = obj.optString("application_value").takeIf { it.isNotBlank() && it != "null" }
         val expiryDate = obj.optString("expiry_date").takeIf { it.isNotBlank() && it != "null" }
+        val street = obj.optString("street").takeIf { it.isNotBlank() && it != "null" }
+        val district = obj.optString("district").takeIf { it.isNotBlank() && it != "null" }
+        val region = obj.optString("region").takeIf { it.isNotBlank() && it != "null" }
+        val country = obj.optString("country").takeIf { it.isNotBlank() && it != "null" }
+        val visibility = obj.optString("visibility", "public").lowercase().let { if (it == "private") "private" else "public" }
+        val artist = obj.optString("artist").takeIf { it.isNotBlank() && it != "null" }
+        val series = obj.optString("series").takeIf { it.isNotBlank() && it != "null" }
+        val episode = obj.optString("episode").takeIf { it.isNotBlank() && it != "null" }
+        val duration = obj.optString("duration").takeIf { it.isNotBlank() && it != "null" }
+
+        val parsedMediaTypes = mutableListOf<String>()
+        obj.optJSONArray("media_types")?.let { mtArr ->
+            for (i in 0 until mtArr.length()) {
+                val t = mtArr.optString(i)
+                if (t.isNotBlank() && t != "null") parsedMediaTypes.add(t)
+            }
+        }
+        val parsedMediaMeta = mutableListOf<MediaMetaItem>()
+        obj.optJSONArray("media_meta")?.let { mmArr ->
+            for (i in 0 until mmArr.length()) {
+                val m = mmArr.optJSONObject(i) ?: continue
+                parsedMediaMeta.add(
+                    MediaMetaItem(
+                        thumb = m.optString("thumb").takeIf { it.isNotBlank() && it != "null" }
+                            ?: m.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" },
+                        feed = m.optString("feed").takeIf { it.isNotBlank() && it != "null" }
+                            ?: m.optString("feed_url").takeIf { it.isNotBlank() && it != "null" },
+                        full = m.optString("full").takeIf { it.isNotBlank() && it != "null" }
+                            ?: m.optString("full_url").takeIf { it.isNotBlank() && it != "null" },
+                        type = m.optString("type").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                )
+            }
+        }
+
         val targetObj = obj.optJSONObject("data") ?: obj.optJSONObject("post")
         val rawBackgroundStyle = obj.optString("colours").takeIf { it.isNotBlank() && it != "null" }
             ?: targetObj?.optString("colours")?.takeIf { it.isNotBlank() && it != "null" }
@@ -947,6 +1150,17 @@ object GroupsApiService {
             applicationType = applicationType,
             applicationValue = applicationValue,
             expiryDate = expiryDate,
+            street = street,
+            district = district,
+            region = region,
+            country = country,
+            visibility = visibility,
+            mediaTypes = parsedMediaTypes,
+            mediaMeta = parsedMediaMeta,
+            artist = artist,
+            series = series,
+            episode = episode,
+            duration = duration,
             backgroundStyle = backgroundStyle
         )
     }

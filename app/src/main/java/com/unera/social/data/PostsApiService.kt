@@ -49,10 +49,104 @@ object PostsApiService {
     }
 
     /**
-     * Fetch feed posts from api/feeds (used when user is logged in)
+     * Parses a raw JSON payload returned by `/api/feeds`, `/api/posts`, or `/api/posts/by-user`.
      */
-    suspend fun fetchFeedPosts(userId: Long? = null, limit: Int = 50): List<Post> = withContext(Dispatchers.IO) {
+    fun parseFeedResponseJson(responseText: String, allowLegacyPostParser: Boolean = false): List<Post> {
         val result = mutableListOf<Post>()
+        val trimmed = responseText.trim()
+        if (trimmed.isBlank()) return result
+        try {
+            if (trimmed.startsWith("{")) {
+                val root = JSONObject(trimmed)
+                val arr = root.optJSONArray("feed")
+                    ?: root.optJSONArray("posts")
+                    ?: root.optJSONArray("data")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val parsed = if (allowLegacyPostParser) {
+                            parseFeedItemToPost(obj) ?: parsePostJson(obj)
+                        } else {
+                            parseFeedItemToPost(obj)
+                        }
+                        parsed?.let { result.add(it) }
+                    }
+                }
+            } else if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val parsed = if (allowLegacyPostParser) {
+                        parseFeedItemToPost(obj) ?: parsePostJson(obj)
+                    } else {
+                        parseFeedItemToPost(obj)
+                    }
+                    parsed?.let { result.add(it) }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    /**
+     * Loads previously persisted feed posts from local disk cache (0 KB network, 0 DB hits).
+     */
+    suspend fun loadCachedFeedPosts(userId: Long?): List<Post> = withContext(Dispatchers.IO) {
+        val key = if (userId != null && userId > 0L) {
+            FeedDiskCache.feedKey(userId)
+        } else {
+            FeedDiskCache.guestPostsKey()
+        }
+        FeedDiskCache.getMemoryPosts(key)?.let { if (it.isNotEmpty()) return@withContext it }
+        val payload = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
+        val parsed = parseFeedResponseJson(payload.rawJson, allowLegacyPostParser = (userId == null || userId <= 0L))
+        val reconciled = FeedDiskCache.applyLocalOverrides(parsed)
+        if (reconciled.isNotEmpty()) {
+            FeedDiskCache.putMemoryPosts(key, reconciled)
+        }
+        reconciled
+    }
+
+    /**
+     * Loads previously persisted user profile posts from local disk cache (0 KB network, 0 DB hits).
+     */
+    suspend fun loadCachedUserPosts(userId: Long): List<Post> = withContext(Dispatchers.IO) {
+        if (userId <= 0L) return@withContext emptyList()
+        val key = FeedDiskCache.userPostsKey(userId)
+        FeedDiskCache.getMemoryPosts(key)?.let { if (it.isNotEmpty()) return@withContext it }
+        val payload = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
+        val parsed = parseFeedResponseJson(payload.rawJson, allowLegacyPostParser = true)
+        val reconciled = FeedDiskCache.applyLocalOverrides(parsed)
+        if (reconciled.isNotEmpty()) {
+            FeedDiskCache.putMemoryPosts(key, reconciled)
+        }
+        reconciled
+    }
+
+    /**
+     * Fetch feed posts from api/feeds (used when user is logged in).
+     * Uses persistent FeedDiskCache + conditional ETag/If-Modified-Since headers (304 = 0 bytes)
+     * while strictly preserving server-side content mixing order from feeds.ts.
+     */
+    suspend fun fetchFeedPosts(
+        userId: Long? = null,
+        limit: Int = 25,
+        forceRefresh: Boolean = false
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val cacheKey = if (userId != null && userId > 0L) {
+            FeedDiskCache.feedKey(userId)
+        } else {
+            FeedDiskCache.guestPostsKey()
+        }
+
+        // Fast path: return cached mixed feed if still fresh and not dirty
+        if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.FEED_FRESH_TTL_MS)) {
+            val cached = loadCachedFeedPosts(userId)
+            if (cached.isNotEmpty()) return@withContext cached
+        }
+
+        val existingMeta = FeedDiskCache.getMeta(cacheKey)
         try {
             val url = if (userId != null && userId > 0) {
                 URL("$BASE_URL/api/feeds?userId=$userId&limit=$limit")
@@ -68,75 +162,109 @@ object PostsApiService {
                 if (userId != null && userId > 0) {
                     setRequestProperty("x-user-id", userId.toString())
                 }
+                if (!forceRefresh) {
+                    existingMeta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    existingMeta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            val respEtag = conn.getHeaderField("ETag")
+            val respLastMod = conn.getHeaderField("Last-Modified")
+
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                conn.disconnect()
+                FeedDiskCache.touchStreamNotModified(cacheKey, respEtag, respLastMod)
+                return@withContext loadCachedFeedPosts(userId)
+            }
+
+            if (code in 200..299) {
                 val reader = BufferedReader(InputStreamReader(conn.inputStream))
                 val responseText = reader.use { it.readText() }.trim()
-                if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val feedArray = root.optJSONArray("feed") ?: root.optJSONArray("data")
-                    if (feedArray != null) {
-                        for (i in 0 until feedArray.length()) {
-                            val obj = feedArray.optJSONObject(i) ?: continue
-                            parseFeedItemToPost(obj)?.let { result.add(it) }
-                        }
-                    }
-                } else if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseFeedItemToPost(obj)?.let { result.add(it) }
-                    }
+                conn.disconnect()
+                val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = false)
+                if (parsed.isNotEmpty()) {
+                    // Preserve server's exact mixed feed order and persist to disk
+                    FeedDiskCache.saveStreamSync(
+                        key = cacheKey,
+                        rawJson = responseText,
+                        parsedPosts = parsed,
+                        etag = respEtag,
+                        lastModified = respLastMod
+                    )
+                    return@withContext FeedDiskCache.applyLocalOverrides(parsed)
                 }
+                return@withContext loadCachedFeedPosts(userId)
             }
             conn.disconnect()
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        result
+        // Offline / error resilience: fall back cleanly to persistent disk cache
+        loadCachedFeedPosts(userId)
     }
 
     /**
-     * Fetch public posts from api/posts (used for non-logged-in users)
+     * Fetch public posts from api/posts (used for non-logged-in guest users).
+     * Persists mixed responses in FeedDiskCache and supports conditional 304 revalidation.
      */
-    suspend fun fetchPublicPosts(): List<Post> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<Post>()
+    suspend fun fetchPublicPosts(
+        limit: Int = 25,
+        forceRefresh: Boolean = false
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val cacheKey = FeedDiskCache.guestPostsKey()
+        if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.FEED_FRESH_TTL_MS)) {
+            val cached = loadCachedFeedPosts(null)
+            if (cached.isNotEmpty()) return@withContext cached
+        }
+
+        val existingMeta = FeedDiskCache.getMeta(cacheKey)
         try {
-            val url = URL("$BASE_URL/api/posts")
+            val url = URL("$BASE_URL/api/posts?limit=$limit")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
+                if (!forceRefresh) {
+                    existingMeta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    existingMeta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            val respEtag = conn.getHeaderField("ETag")
+            val respLastMod = conn.getHeaderField("Last-Modified")
+
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                conn.disconnect()
+                FeedDiskCache.touchStreamNotModified(cacheKey, respEtag, respLastMod)
+                return@withContext loadCachedFeedPosts(null)
+            }
+
+            if (code in 200..299) {
                 val reader = BufferedReader(InputStreamReader(conn.inputStream))
                 val responseText = reader.use { it.readText() }.trim()
-                if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        (parseFeedItemToPost(obj) ?: parsePostJson(obj))?.let { result.add(it) }
-                    }
-                } else if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val arr = root.optJSONArray("posts") ?: root.optJSONArray("data") ?: root.optJSONArray("feed")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            (parseFeedItemToPost(obj) ?: parsePostJson(obj))?.let { result.add(it) }
-                        }
-                    }
+                conn.disconnect()
+                val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = true)
+                if (parsed.isNotEmpty()) {
+                    FeedDiskCache.saveStreamSync(
+                        key = cacheKey,
+                        rawJson = responseText,
+                        parsedPosts = parsed,
+                        etag = respEtag,
+                        lastModified = respLastMod
+                    )
+                    return@withContext FeedDiskCache.applyLocalOverrides(parsed)
                 }
+                return@withContext loadCachedFeedPosts(null)
             }
             conn.disconnect()
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        result
+        loadCachedFeedPosts(null)
     }
 
     /**
@@ -204,10 +332,10 @@ object PostsApiService {
                 SocialEntityParser.containsHashtag(p.sharedPost?.content, canonical)
         }.distinctBy { "${it.postType}:${it.id}" }
 
-        // 2. If server ignored pagination/hashtag or returned empty on first page, pull a wider real slice
+        // 2. If server ignored pagination/hashtag or returned empty on first page, use cached feed first before network
         if (matched.isEmpty() && offset == 0) {
-            val fallbackFeed = fetchFeedPosts(userId = userId, limit = 100)
-            val fallbackPublic = if (fallbackFeed.size < 40) fetchPublicPosts() else emptyList()
+            val fallbackFeed = fetchFeedPosts(userId = userId, limit = 30, forceRefresh = false)
+            val fallbackPublic = if (fallbackFeed.size < 20) fetchPublicPosts(limit = 30, forceRefresh = false) else emptyList()
             matched = (fallbackFeed + fallbackPublic)
                 .distinctBy { "${it.postType}:${it.id}" }
                 .filter { p ->
@@ -230,10 +358,26 @@ object PostsApiService {
     }
 
     /**
-     * Fetch user posts from api/post/by-user or api/posts/by-user (used for user profiles)
+     * Fetch user posts from api/posts/by-user (used for user profiles).
+     * Persisted in FeedDiskCache with conditional 304 support to avoid repeat DB hits.
      */
-    suspend fun fetchUserPosts(userId: Long, limit: Int = 50): List<Post> = withContext(Dispatchers.IO) {
+    suspend fun fetchUserPosts(
+        userId: Long,
+        limit: Int = 25,
+        forceRefresh: Boolean = false
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val cacheKey = FeedDiskCache.userPostsKey(userId)
+        if (!forceRefresh && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.USER_POSTS_FRESH_TTL_MS)) {
+            val cached = loadCachedUserPosts(userId)
+            if (cached.isNotEmpty()) return@withContext cached
+        }
+
+        val existingMeta = FeedDiskCache.getMeta(cacheKey)
         val result = mutableListOf<Post>()
+        var rawSaved: String? = null
+        var etagSaved: String? = null
+        var lastModSaved: String? = null
+
         try {
             val url = URL("$BASE_URL/api/posts/by-user?user_id=$userId&limit=$limit")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -243,26 +387,29 @@ object PostsApiService {
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("x-user-id", userId.toString())
+                if (!forceRefresh) {
+                    existingMeta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    existingMeta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            etagSaved = conn.getHeaderField("ETag")
+            lastModSaved = conn.getHeaderField("Last-Modified")
+
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                conn.disconnect()
+                FeedDiskCache.touchStreamNotModified(cacheKey, etagSaved, lastModSaved)
+                return@withContext loadCachedUserPosts(userId)
+            }
+
+            if (code in 200..299) {
                 val reader = BufferedReader(InputStreamReader(conn.inputStream))
                 val responseText = reader.use { it.readText() }.trim()
-                if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val postsArray = root.optJSONArray("posts") ?: root.optJSONArray("data") ?: root.optJSONArray("feed")
-                    if (postsArray != null) {
-                        for (i in 0 until postsArray.length()) {
-                            val obj = postsArray.optJSONObject(i) ?: continue
-                            parseFeedItemToPost(obj)?.let { result.add(it) }
-                        }
-                    }
-                } else if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseFeedItemToPost(obj)?.let { result.add(it) }
-                    }
+                val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = false)
+                if (parsed.isNotEmpty()) {
+                    result.addAll(parsed)
+                    rawSaved = responseText
                 }
             }
             conn.disconnect()
@@ -273,7 +420,7 @@ object PostsApiService {
         // Fallback to /api/posts?user_id=$userId if empty
         if (result.isEmpty()) {
             try {
-                val url = URL("$BASE_URL/api/posts?user_id=$userId")
+                val url = URL("$BASE_URL/api/posts?user_id=$userId&limit=$limit")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
@@ -284,12 +431,10 @@ object PostsApiService {
                 if (conn.responseCode in 200..299) {
                     val reader = BufferedReader(InputStreamReader(conn.inputStream))
                     val responseText = reader.use { it.readText() }.trim()
-                    if (responseText.startsWith("[")) {
-                        val arr = JSONArray(responseText)
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            parsePostJson(obj)?.let { result.add(it) }
-                        }
+                    val parsed = parseFeedResponseJson(responseText, allowLegacyPostParser = true)
+                    if (parsed.isNotEmpty()) {
+                        result.addAll(parsed)
+                        rawSaved = responseText
                     }
                 }
                 conn.disconnect()
@@ -298,7 +443,18 @@ object PostsApiService {
             }
         }
 
-        result
+        if (result.isNotEmpty() && !rawSaved.isNullOrBlank()) {
+            FeedDiskCache.saveStreamSync(
+                key = cacheKey,
+                rawJson = rawSaved,
+                parsedPosts = result,
+                etag = etagSaved,
+                lastModified = lastModSaved
+            )
+            return@withContext FeedDiskCache.applyLocalOverrides(result)
+        }
+
+        loadCachedUserPosts(userId)
     }
 
     /**
@@ -495,26 +651,48 @@ object PostsApiService {
 
         val authorName = authorObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("display_name")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: authorObj?.optString("full_name")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("author_name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("author_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("full_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("full_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("owner_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("owner_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("creator_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("creator_name").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("name").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("display_name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("display_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: ""
 
         val username = authorObj?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_username").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: if (authorName.isNotBlank() && !authorName.startsWith("User")) "@${authorName.lowercase().replace(" ", "")}" else ""
 
         val avatar = authorObj?.optString("profile_image_url")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: authorObj?.optString("profile_image")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("author_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("profile_image").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("profile_image").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
             ?: ""
@@ -1023,25 +1201,46 @@ object PostsApiService {
 
         val authorName = authorObj?.optString("name")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("display_name")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: authorObj?.optString("full_name")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("author_name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("author_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("full_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("full_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("owner_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("owner_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("creator_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("creator_name").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("name").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("display_name").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("display_name").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: ""
         val username = authorObj?.optString("username")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_username").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_username").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("username").takeIf { it.isNotBlank() && it != "null" }
             ?: if (authorName.isNotBlank() && !authorName.startsWith("User")) "@${authorName.lowercase().replace(" ", "")}" else ""
         val avatar = authorObj?.optString("profile_image_url")?.takeIf { it.isNotBlank() && it != "null" }
             ?: authorObj?.optString("avatar_url")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: authorObj?.optString("profile_image")?.takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("author_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("author_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("user_avatar").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("profile_image_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("profile_image").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("profile_image").takeIf { it.isNotBlank() && it != "null" }
             ?: obj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
             ?: rawObj.optString("avatar_url").takeIf { it.isNotBlank() && it != "null" }
             ?: ""
@@ -1609,5 +1808,119 @@ object PostsApiService {
         }
         false
     }
+
+    /**
+     * Edit Post: PATCH /api/posts/:id
+     * Owner check: post.user_id === userId (header x-user-id + body.user_id)
+     */
+    suspend fun updatePost(
+        postId: Long,
+        userId: Long,
+        payload: JSONObject,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (postId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid post ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to edit posts")
+        var conn: HttpURLConnection? = null
+        try {
+            if (!payload.has("user_id")) {
+                payload.put("user_id", userId)
+            }
+            val url = URL("$BASE_URL/api/posts/$postId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "PATCH"
+                doOutput = true
+                connectTimeout = 12000
+                readTimeout = 15000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to update post")
+        } catch (e: Exception) {
+            ApiActionResult(false, 0, e.message ?: "Network error while updating post")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Soft Delete Post: DELETE /api/posts/:id?user_id=<userId>
+     */
+    suspend fun deletePost(
+        postId: Long,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (postId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid post ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to delete posts")
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$BASE_URL/api/posts/$postId?user_id=$userId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 10000
+                readTimeout = 12000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete post")
+        } catch (e: Exception) {
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting post")
+        } finally {
+            conn?.disconnect()
+        }
+    }
 }
+
+data class ApiActionResult(
+    val success: Boolean,
+    val statusCode: Int = 0,
+    val error: String? = null,
+    val dataJson: JSONObject? = null
+)
+
+internal fun parseActionResult(statusCode: Int, responseBody: String, defaultError: String): ApiActionResult {
+    val json = if (responseBody.startsWith("{")) runCatching { JSONObject(responseBody) }.getOrNull() else null
+    val isHttpOk = statusCode in 200..299
+    val isBodyOk = json?.optBoolean("success", true) ?: true
+    val ok = isHttpOk && isBodyOk
+    val errMsg = if (!ok) {
+        val raw = json?.optString("error")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: json?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+        raw ?: when (statusCode) {
+            401 -> "Please sign in to perform this action"
+            403 -> "You don't have permission to modify this item"
+            404 -> "This item was not found or already deleted"
+            400 -> "Invalid details provided. Please check your entries."
+            in 500..599 -> "Server error ($statusCode). Please try again."
+            else -> "$defaultError ($statusCode)"
+        }
+    } else null
+    return ApiActionResult(
+        success = ok,
+        statusCode = statusCode,
+        error = errMsg,
+        dataJson = json
+    )
+}
+
 

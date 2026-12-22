@@ -258,10 +258,11 @@ fun InstagramVideoCard(
     // Slot 2: 720p primary streaming (media_meta[0].feed or 720)
     // Slot 1: 1080p high quality (media_meta[0].full or 1080)
     // Slot 0: Original upload (media_meta[0].original)
-    val posterUrl = remember(activePost) {
-        val calculated = activePost.getPosterUrl()
-        if (calculated.isNotBlank()) calculated
-        else activePost.mediaUrl ?: activePost.mediaUrls.firstOrNull() ?: reel?.thumbnailUrl ?: ""
+    // Strict image-only poster (NEVER downloads video bytes while scrolling)
+    val posterUrl = remember(activePost, reel) {
+        val imgPoster = activePost.getImageOnlyPosterUrl()
+        if (imgPoster.isNotBlank()) imgPoster
+        else reel?.thumbnailUrl?.takeIf { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) }.orEmpty()
     }
     val mediaThumbnail = posterUrl
 
@@ -271,74 +272,92 @@ fun InstagramVideoCard(
     val hasHdQuality = remember(activePost) { activePost.hasHdQuality() }
     val activeStreamingUrl = if (isHdEnabled && hdVideoUrl.isNotBlank()) hdVideoUrl else defaultVideoUrl
 
-    // Media3 ExoPlayer instance for robust HTTPS / CDN streaming
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ALL
-            volume = if (isMuted) 0f else 1f
+    // 0 KB video guarantee: NEVER allocate or prepare ExoPlayer until user explicitly taps Play
+    var hasUserRequestedPlay by remember(activePostId) { mutableStateOf(false) }
+    LaunchedEffect(isGloballyPlaying) {
+        isPlaying = isGloballyPlaying
+        if (isGloballyPlaying) {
+            hasUserRequestedPlay = true
+        }
+    }
+
+    // Lazily create disk-cached ExoPlayer ONLY after user clicks Play (replays cost 0 KB from disk)
+    val exoPlayer = remember(context, hasUserRequestedPlay) {
+        if (hasUserRequestedPlay) {
+            com.unera.social.data.FeatheredMediaCache.buildCachedExoPlayer(context).apply {
+                repeatMode = Player.REPEAT_MODE_ALL
+                volume = if (isMuted) 0f else 1f
+            }
+        } else {
+            null
         }
     }
     var isVideoReady by remember { mutableStateOf(false) }
     var playbackProgress by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    isVideoReady = true
+        val player = exoPlayer
+        val listener = if (player != null) {
+            object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        isVideoReady = true
+                    }
                 }
-            }
-            override fun onPlayerError(error: PlaybackException) {
-                Log.e("InstagramVideoCard", "Playback error on $activeStreamingUrl: ${error.message}", error)
-                // Fallback to 720p if 1080p fails
-                if (isHdEnabled && defaultVideoUrl.isNotBlank() && defaultVideoUrl != activeStreamingUrl) {
-                    isHdEnabled = false
+                override fun onPlayerError(error: PlaybackException) {
+                    Log.e("InstagramVideoCard", "Playback error on $activeStreamingUrl: ${error.message}", error)
+                    if (isHdEnabled && defaultVideoUrl.isNotBlank() && defaultVideoUrl != activeStreamingUrl) {
+                        isHdEnabled = false
+                    }
                 }
-            }
-        }
-        exoPlayer.addListener(listener)
+            }.also { player.addListener(it) }
+        } else null
+
         onDispose {
             ActiveVideoPlaybackManager.stopPlayback(activePostId)
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            if (player != null && listener != null) {
+                player.removeListener(listener)
+            }
+            player?.release()
         }
     }
 
-    LaunchedEffect(isGloballyPlaying) {
-        isPlaying = isGloballyPlaying
+    LaunchedEffect(isGloballyPlaying, exoPlayer) {
         if (!isGloballyPlaying) {
-            exoPlayer.playWhenReady = false
+            exoPlayer?.playWhenReady = false
         }
     }
 
-    LaunchedEffect(isMuted) {
-        exoPlayer.volume = if (isMuted) 0f else 1f
+    LaunchedEffect(isMuted, exoPlayer) {
+        exoPlayer?.volume = if (isMuted) 0f else 1f
     }
 
-    LaunchedEffect(activeStreamingUrl, isPlaying) {
+    LaunchedEffect(activeStreamingUrl, isPlaying, exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
         if (isPlaying && activeStreamingUrl.isNotBlank()) {
-            val currPos = exoPlayer.currentPosition
-            val currentMediaUri = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+            val currPos = player.currentPosition
+            val currentMediaUri = player.currentMediaItem?.localConfiguration?.uri?.toString()
             if (currentMediaUri != activeStreamingUrl) {
                 isVideoReady = false
                 val mediaItem = MediaItem.fromUri(activeStreamingUrl)
-                exoPlayer.setMediaItem(mediaItem)
+                player.setMediaItem(mediaItem)
                 if (currPos > 0) {
-                    exoPlayer.seekTo(currPos)
+                    player.seekTo(currPos)
                 }
-                exoPlayer.prepare()
+                player.prepare()
             }
-            exoPlayer.playWhenReady = true
+            player.playWhenReady = true
         } else {
-            exoPlayer.playWhenReady = false
+            player.playWhenReady = false
         }
     }
 
-    LaunchedEffect(isPlaying, isVideoReady) {
+    LaunchedEffect(isPlaying, isVideoReady, exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
         if (isPlaying && isVideoReady) {
             while (isPlaying) {
-                val dur = exoPlayer.duration
-                val pos = exoPlayer.currentPosition
+                val dur = player.duration
+                val pos = player.currentPosition
                 if (dur > 0) {
                     playbackProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
@@ -630,16 +649,21 @@ fun InstagramVideoCard(
                 },
             contentAlignment = Alignment.Center
         ) {
-            // 1. Video Poster Image (ALWAYS visible underneath so screen NEVER goes black while buffering)
-            AsyncImage(
-                model = posterUrl,
-                contentDescription = "Video preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            // 1. Video Poster Image (image-only; 0 KB video downloaded until tapped)
+            if (posterUrl.isNotBlank()) {
+                val posterReq = remember(posterUrl) {
+                    com.unera.social.data.FeatheredMediaCache.buildFeedRequest(context, posterUrl, posterUrl)
+                }
+                AsyncImage(
+                    model = posterReq,
+                    contentDescription = "Video preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
-            // 2. High-performance Media3 PlayerView (visible when playing and prepared)
-            if (activeStreamingUrl.isNotBlank()) {
+            // 2. High-performance Media3 PlayerView (created ONLY after user taps Play)
+            if (activeStreamingUrl.isNotBlank() && exoPlayer != null) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {

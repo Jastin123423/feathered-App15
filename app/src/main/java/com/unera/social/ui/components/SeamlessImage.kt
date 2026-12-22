@@ -1,34 +1,23 @@
 package com.unera.social.ui.components
 
 import android.content.Context
-import android.os.Build
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Color
-import com.unera.social.ui.theme.AppColors
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
-import coil.imageLoader
-import coil.request.CachePolicy
-import coil.request.ImageRequest
+import com.unera.social.data.FeatheredMediaCache
+import com.unera.social.data.FeedMediaTier
+import com.unera.social.ui.theme.AppColors
 
 /**
  * ImageVersions - Encapsulates multiple resolution levels of an image, matching web ImageVersions.
@@ -61,36 +50,35 @@ enum class ImagePriority {
 }
 
 /**
- * ImagePreloader - Android Coil equivalent of web imagePreloader utility.
+ * ImagePreloader - Delegates to FeatheredMediaCache so all preloads share
+ * the persistent disk cache and exact memory cache keys.
  */
 object ImagePreloader {
     fun preload(context: Context, url: String) {
-        if (url.isBlank()) return
-        val request = ImageRequest.Builder(context)
-            .data(url)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .build()
-        context.imageLoader.enqueue(request)
+        if (!FeatheredMediaCache.isSafeImageUrl(url)) return
+        FeatheredMediaCache.prefetchFeed(context, url, url)
     }
 
     fun preload(context: Context, urls: ImageVersions) {
-        urls.placeholder?.takeIf { it.isNotBlank() }?.let { preload(context, it) }
-        urls.low?.takeIf { it.isNotBlank() }?.let { preload(context, it) }
-        urls.high.takeIf { it.isNotBlank() }?.let { preload(context, it) }
+        val thumb = urls.low?.takeIf { FeatheredMediaCache.isSafeImageUrl(it) }
+        val feed = (urls.medium?.takeIf { FeatheredMediaCache.isSafeImageUrl(it) }
+            ?: urls.high.takeIf { FeatheredMediaCache.isSafeImageUrl(it) }
+            ?: urls.original.takeIf { FeatheredMediaCache.isSafeImageUrl(it) })
+        if (thumb != null) FeatheredMediaCache.prefetchThumb(context, thumb)
+        if (feed != null) FeatheredMediaCache.prefetchFeed(context, feed, thumb)
     }
 }
 
 /**
- * SeamlessImage - Native Jetpack Compose implementation of SeamlessImage.tsx.
+ * SeamlessImage - Facebook-style progressive, distance-aware image component.
  *
- * Provides:
- * - Progressive loading from placeholder -> low quality -> high quality.
- * - Smooth blur reduction transition (20px -> 5px -> 0px) and alpha crossfade.
- * - Priority-aware image dispatching (HIGH / LOW / AUTO).
- * - Background placeholder color (#1A1A1A) and smooth overlay fade.
- * - Aspect ratio handling.
- * - Memory & disk caching via Coil.
+ * Guarantees:
+ * - FeedMediaTier.NONE       : 0 KB downloaded (renders lightweight placeholder only).
+ * - FeedMediaTier.THUMB_ONLY : Loads ONLY the thumbnail variant (~360px cap), never feed/full.
+ * - FeedMediaTier.FEED       : Upgrades seamlessly from the pre-cached thumbnail to the feed
+ *   variant using shared `placeholderMemoryCacheKey` and synchronous memory-cache detection,
+ *   eliminating blur flicker, pop-in, or visible thumb->feed swapping.
+ * - Strictly blocks video URLs from ever entering Coil (0 KB video guarantee).
  */
 @Composable
 fun SeamlessImage(
@@ -101,43 +89,36 @@ fun SeamlessImage(
     priority: ImagePriority = ImagePriority.AUTO,
     contentScale: ContentScale = ContentScale.Crop,
     shape: Shape = RectangleShape,
+    loadTier: FeedMediaTier = FeedMediaTier.FEED,
     onLoad: (() -> Unit)? = null,
     onAspectRatioDetected: ((Float) -> Unit)? = null
 ) {
     val context = LocalContext.current
 
-    var isLowLoaded by remember { mutableStateOf(false) }
-    var isHighLoaded by remember { mutableStateOf(false) }
-    var detectedRatio by remember(urls) { mutableStateOf<Float?>(aspectRatio) }
+    val thumbUrl = remember(urls) {
+        listOfNotNull(urls.low, urls.placeholder, urls.medium, urls.high, urls.original)
+            .firstOrNull { FeatheredMediaCache.isSafeImageUrl(it) }
+            .orEmpty()
+    }
 
-    // Preload high or low quality immediately if priority is HIGH
-    LaunchedEffect(urls, priority) {
-        if (priority == ImagePriority.HIGH) {
-            ImagePreloader.preload(context, urls.high)
-        } else if (!urls.low.isNullOrBlank()) {
-            ImagePreloader.preload(context, urls.low)
+    // In feed mode use medium/feed first when HIGH priority is not explicitly requested (lightbox uses HIGH -> full/original)
+    val primaryUrl = remember(urls, priority) {
+        val candidates = if (priority == ImagePriority.HIGH) {
+            listOfNotNull(urls.high, urls.original, urls.medium, urls.low)
+        } else {
+            listOfNotNull(urls.medium, urls.high, urls.original, urls.low)
         }
+        candidates.firstOrNull { FeatheredMediaCache.isSafeImageUrl(it) }.orEmpty()
     }
 
-    // Determine current blur level
-    val targetBlur = when {
-        isHighLoaded -> 0.dp
-        isLowLoaded -> 4.dp
-        else -> 16.dp
+    val maxDimPx = if (priority == ImagePriority.HIGH) 2048 else 1080
+    val isPrimaryInMemory = remember(primaryUrl, loadTier) {
+        loadTier == FeedMediaTier.FEED &&
+            primaryUrl.isNotBlank() &&
+            FeatheredMediaCache.isInMemoryCache(context, FeatheredMediaCache.feedCacheKey(primaryUrl))
     }
 
-    // Smooth alpha transitions
-    val highAlpha by animateFloatAsState(
-        targetValue = if (isHighLoaded) 1f else 0f,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-        label = "highAlpha"
-    )
-
-    val overlayAlpha by animateFloatAsState(
-        targetValue = if (isHighLoaded) 0f else 1f,
-        animationSpec = tween(durationMillis = 300),
-        label = "overlayAlpha"
-    )
+    var isPrimaryLoaded by remember(primaryUrl) { mutableStateOf(isPrimaryInMemory) }
 
     val containerModifier = modifier
         .then(
@@ -149,83 +130,112 @@ fun SeamlessImage(
         .background(AppColors.bgCardElevated)
 
     Box(modifier = containerModifier) {
-        // 1. Placeholder / Low Quality Layer (if available)
-        val previewUrl = urls.low ?: urls.placeholder
-        if (!previewUrl.isNullOrBlank() && !isHighLoaded) {
-            val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier.blur(targetBlur)
-            } else {
-                Modifier
+        when (loadTier) {
+            FeedMediaTier.NONE -> {
+                // Distance > 4 items from viewport: 0 KB downloaded
             }
 
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(previewUrl)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = null,
-                contentScale = contentScale,
-                onState = { state ->
-                    if (state is AsyncImagePainter.State.Success) {
-                        isLowLoaded = true
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(blurModifier)
-            )
-        }
-
-        // 2. High Quality Primary Image Layer
-        val highUrl = urls.high.ifBlank { urls.original }
-        if (highUrl.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(highUrl)
-                    .crossfade(true)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                onState = { state ->
-                    if (state is AsyncImagePainter.State.Success) {
-                        val drawable = state.result.drawable
-                        val dw = drawable.intrinsicWidth.toFloat()
-                        val dh = drawable.intrinsicHeight.toFloat()
-                        val naturalRatio = if (dw > 0f && dh > 0f) {
-                            dw / dh
+            FeedMediaTier.THUMB_ONLY -> {
+                // Distance 3..4 items from viewport:
+                // - If post has a distinct thumbnail variant -> load tiny thumbnail ONLY
+                // - If post has no separate thumbnail -> load once at feed key so distance 2->0 costs 0 extra KB
+                val hasDistinct = FeatheredMediaCache.hasDistinctThumb(primaryUrl, thumbUrl)
+                val targetUrl = if (hasDistinct) thumbUrl else primaryUrl.ifBlank { thumbUrl }
+                if (targetUrl.isNotBlank()) {
+                    val tierRequest = remember(targetUrl, hasDistinct) {
+                        if (hasDistinct) {
+                            FeatheredMediaCache.buildThumbRequest(context, targetUrl)
                         } else {
-                            val size = state.painter.intrinsicSize
-                            if (size.width > 0f && size.height > 0f) size.width / size.height else null
-                        }
-                        if (naturalRatio != null && naturalRatio > 0f) {
-                            onAspectRatioDetected?.invoke(naturalRatio)
-                            if (aspectRatio == null) {
-                                detectedRatio = naturalRatio.coerceIn(0.56f, 2.4f)
-                            }
-                        }
-                        if (!isHighLoaded) {
-                            isHighLoaded = true
-                            onLoad?.invoke()
+                            FeatheredMediaCache.buildFeedRequest(context, targetUrl, null, maxDimPx)
                         }
                     }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .alpha(if (isHighLoaded) highAlpha else 0f)
-            )
-        }
+                    AsyncImage(
+                        model = tierRequest,
+                        contentDescription = contentDescription,
+                        contentScale = contentScale,
+                        onState = { state ->
+                            if (state is AsyncImagePainter.State.Success) {
+                                val drawable = state.result.drawable
+                                val dw = drawable.intrinsicWidth.toFloat()
+                                val dh = drawable.intrinsicHeight.toFloat()
+                                if (dw > 0f && dh > 0f) {
+                                    onAspectRatioDetected?.invoke(dw / dh)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                    )
+                }
+            }
 
-        // 3. Subtle smoothing overlay fading out once loaded
-        if (overlayAlpha > 0.01f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(overlayAlpha)
-                    .background(Color.Black.copy(alpha = 0.05f))
-            )
+            FeedMediaTier.FEED -> {
+                // 1. Keep pre-cached thumb underneath ONLY if feed image isn't already ready in RAM
+                if (thumbUrl.isNotBlank() && thumbUrl != primaryUrl && !isPrimaryLoaded) {
+                    val thumbRequest = remember(thumbUrl) {
+                        FeatheredMediaCache.buildThumbRequest(context, thumbUrl)
+                    }
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = null,
+                        contentScale = contentScale,
+                        onState = { state ->
+                            if (state is AsyncImagePainter.State.Success) {
+                                val drawable = state.result.drawable
+                                val dw = drawable.intrinsicWidth.toFloat()
+                                val dh = drawable.intrinsicHeight.toFloat()
+                                if (dw > 0f && dh > 0f) {
+                                    onAspectRatioDetected?.invoke(dw / dh)
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                    )
+                }
+
+                // 2. Crisp Feed Image Layer (uses placeholderMemoryCacheKey from thumb -> zero flash/swap)
+                if (primaryUrl.isNotBlank()) {
+                    val feedRequest = remember(primaryUrl, thumbUrl, maxDimPx) {
+                        FeatheredMediaCache.buildFeedRequest(
+                            context = context,
+                            feedUrl = primaryUrl,
+                            thumbUrl = thumbUrl.takeIf { it.isNotBlank() },
+                            maxDimensionPx = maxDimPx
+                        )
+                    }
+                    AsyncImage(
+                        model = feedRequest,
+                        contentDescription = contentDescription,
+                        contentScale = contentScale,
+                        onState = { state ->
+                            if (state is AsyncImagePainter.State.Success) {
+                                val drawable = state.result.drawable
+                                val dw = drawable.intrinsicWidth.toFloat()
+                                val dh = drawable.intrinsicHeight.toFloat()
+                                val naturalRatio = if (dw > 0f && dh > 0f) {
+                                    dw / dh
+                                } else {
+                                    val size = state.painter.intrinsicSize
+                                    if (size.width > 0f && size.height > 0f) size.width / size.height else null
+                                }
+                                if (naturalRatio != null && naturalRatio > 0f) {
+                                    onAspectRatioDetected?.invoke(naturalRatio)
+                                }
+                                if (!isPrimaryLoaded) {
+                                    isPrimaryLoaded = true
+                                    onLoad?.invoke()
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                    )
+                }
+            }
         }
     }
 }
@@ -242,6 +252,7 @@ fun SeamlessImage(
     priority: ImagePriority = ImagePriority.AUTO,
     contentScale: ContentScale = ContentScale.Crop,
     shape: Shape = RectangleShape,
+    loadTier: FeedMediaTier = FeedMediaTier.FEED,
     onLoad: (() -> Unit)? = null,
     onAspectRatioDetected: ((Float) -> Unit)? = null
 ) {
@@ -253,6 +264,7 @@ fun SeamlessImage(
         priority = priority,
         contentScale = contentScale,
         shape = shape,
+        loadTier = loadTier,
         onLoad = onLoad,
         onAspectRatioDetected = onAspectRatioDetected
     )

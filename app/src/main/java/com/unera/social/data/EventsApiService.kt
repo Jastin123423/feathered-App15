@@ -28,11 +28,60 @@ object EventsApiService {
     private const val BASE_URL = "https://featheredsocial.site"
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
-    /**
-     * GET /api/events
-     */
-    suspend fun fetchLiveEvents(currentUserId: Long? = null): List<Event> = withContext(Dispatchers.IO) {
+    private fun parseEventsJsonText(text: String, currentUserId: Long?): List<Event> {
         val result = mutableListOf<Event>()
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            val arr = root.optJSONArray("events") ?: root.optJSONArray("data")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseEventJson(obj, currentUserId)?.let { result.add(it) }
+                }
+            }
+        } else if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseEventJson(obj, currentUserId)?.let { result.add(it) }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Instant cold-start hydration of events from persistent disk cache (0 KB network, 0 DB hits).
+     */
+    suspend fun loadCachedEvents(currentUserId: Long? = null): List<Event> = withContext(Dispatchers.IO) {
+        val key = FeedDiskCache.eventsKey(currentUserId)
+        val cached = FeedDiskCache.readStreamSync(key) ?: return@withContext emptyList()
+        try {
+            parseEventsJsonText(cached.rawJson, currentUserId)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * GET /api/events with persistent disk caching, freshness window, and ETag/304 conditional validation.
+     * Avoids redundant DB reads & network transfer unless cache expired, marked dirty, or forceRefresh=true.
+     */
+    suspend fun fetchLiveEvents(
+        currentUserId: Long? = null,
+        forceRefresh: Boolean = false
+    ): List<Event> = withContext(Dispatchers.IO) {
+        val cacheKey = FeedDiskCache.eventsKey(currentUserId)
+        val cachedPayload = FeedDiskCache.readStreamSync(cacheKey)
+        val cachedEvents = cachedPayload?.let {
+            try { parseEventsJsonText(it.rawJson, currentUserId) } catch (_: Exception) { emptyList() }
+        } ?: emptyList()
+
+        // Fresh cache hit: 0 DB queries, 0 KB network transfer!
+        if (!forceRefresh && cachedEvents.isNotEmpty() && FeedDiskCache.isFresh(cacheKey, FeedDiskCache.FEED_FRESH_TTL_MS)) {
+            return@withContext cachedEvents
+        }
+
         try {
             val url = URL("$BASE_URL/api/events")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -44,32 +93,44 @@ object EventsApiService {
                 if (currentUserId != null && currentUserId > 0) {
                     setRequestProperty("x-user-id", currentUserId.toString())
                 }
+                if (!forceRefresh) {
+                    cachedPayload?.meta?.etag?.let { setRequestProperty("If-None-Match", it) }
+                    cachedPayload?.meta?.lastModified?.let { setRequestProperty("If-Modified-Since", it) }
+                }
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && cachedEvents.isNotEmpty()) {
+                FeedDiskCache.touchStreamNotModified(
+                    key = cacheKey,
+                    etag = conn.getHeaderField("ETag"),
+                    lastModified = conn.getHeaderField("Last-Modified")
+                )
+                conn.disconnect()
+                return@withContext cachedEvents
+            }
+
+            if (code in 200..299) {
                 val text = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                if (text.startsWith("{")) {
-                    val root = JSONObject(text)
-                    val arr = root.optJSONArray("events") ?: root.optJSONArray("data")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            parseEventJson(obj, currentUserId)?.let { result.add(it) }
-                        }
-                    }
-                } else if (text.startsWith("[")) {
-                    val arr = JSONArray(text)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseEventJson(obj, currentUserId)?.let { result.add(it) }
-                    }
+                val etag = conn.getHeaderField("ETag")
+                val lastMod = conn.getHeaderField("Last-Modified")
+                conn.disconnect()
+                val parsed = parseEventsJsonText(text, currentUserId)
+                if (text.isNotBlank()) {
+                    FeedDiskCache.saveRawStreamSync(
+                        key = cacheKey,
+                        rawJson = text,
+                        etag = etag,
+                        lastModified = lastMod
+                    )
                 }
+                return@withContext parsed
             }
             conn.disconnect()
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        result
+        cachedEvents
     }
 
     /**
@@ -403,6 +464,92 @@ object EventsApiService {
             }
         } catch (e: Exception) {
             RsvpResult(success = false, error = e.message)
+        }
+    }
+
+    /**
+     * Edit Event: PATCH /api/events/:id
+     * Owner check: event.creator_id === userId.
+     * Backend visibility allow-list is strictly "worldwide" | "targeted".
+     */
+    suspend fun updateEvent(
+        eventId: Long,
+        userId: Long,
+        payload: JSONObject,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (eventId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid event ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to edit events")
+        var conn: HttpURLConnection? = null
+        try {
+            if (!payload.has("user_id")) {
+                payload.put("user_id", userId)
+            }
+            if (payload.has("visibility")) {
+                val vis = payload.optString("visibility", "worldwide").lowercase(Locale.ROOT).trim()
+                payload.put("visibility", if (vis == "targeted") "targeted" else "worldwide")
+            }
+            val url = URL("$BASE_URL/api/events/$eventId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "PATCH"
+                doOutput = true
+                connectTimeout = 12000
+                readTimeout = 15000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to update event")
+        } catch (e: Exception) {
+            ApiActionResult(false, 0, e.message ?: "Network error while updating event")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Soft Delete Event: DELETE /api/events/:id?user_id=<userId>
+     */
+    suspend fun deleteEvent(
+        eventId: Long,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (eventId <= 0L) return@withContext ApiActionResult(false, 400, "Invalid event ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to delete events")
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$BASE_URL/api/events/$eventId?user_id=$userId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "DELETE"
+                connectTimeout = 10000
+                readTimeout = 12000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("x-user-id", userId.toString())
+                if (!token.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete event")
+        } catch (e: Exception) {
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting event")
+        } finally {
+            conn?.disconnect()
         }
     }
 }

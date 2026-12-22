@@ -58,7 +58,9 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.automirrored.filled.Send
+import com.unera.social.ui.components.DeleteGroupPostConfirmDialog
 import com.unera.social.ui.components.DiscussionsSheetDialog
+import com.unera.social.ui.components.EditGroupPostModal
 import com.unera.social.ui.components.GalleryViewerDialog
 import com.unera.social.ui.components.SavePostButton
 import com.unera.social.ui.components.ShareBottomSheetDialog
@@ -162,6 +164,8 @@ fun GroupsScreen(
     onToggleLikePost: (Long, String) -> Unit,
     onAddPostComment: (Long, String) -> Unit,
     onDeletePost: (Long) -> Unit,
+    onGroupPostUpdated: ((GroupPost) -> Unit)? = null,
+    onGroupPostDeletedLocally: ((Long) -> Unit)? = null,
     onSharePost: (Long) -> Unit,
     onInviteUser: (Long, Long) -> Unit,
     onAcceptInvite: (Long, Long) -> Unit,
@@ -228,6 +232,8 @@ fun GroupsScreen(
             onToggleLikePost = onToggleLikePost,
             onAddPostComment = onAddPostComment,
             onDeletePost = onDeletePost,
+            onGroupPostUpdated = onGroupPostUpdated,
+            onGroupPostDeletedLocally = onGroupPostDeletedLocally,
             onSharePost = onSharePost,
             onInviteUser = { userId -> onInviteUser(activeGroup.id, userId) },
             onToggleMemberPosting = { userId, disabled -> onToggleMemberPosting(activeGroup.id, userId, disabled) },
@@ -876,6 +882,8 @@ fun GroupDetailScreen(
     onToggleLikePost: (Long, String) -> Unit,
     onAddPostComment: (Long, String) -> Unit,
     onDeletePost: (Long) -> Unit,
+    onGroupPostUpdated: ((GroupPost) -> Unit)? = null,
+    onGroupPostDeletedLocally: ((Long) -> Unit)? = null,
     onSharePost: (Long) -> Unit,
     onInviteUser: (Long) -> Unit,
     onToggleMemberPosting: (Long, Boolean) -> Unit,
@@ -899,12 +907,17 @@ fun GroupDetailScreen(
     var activeSharePost by remember { mutableStateOf<Post?>(null) }
     var activeGalleryState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var activePostForGallery by remember { mutableStateOf<Post?>(null) }
+    var editingGroupPost by remember { mutableStateOf<GroupPost?>(null) }
+    var deletingGroupPost by remember { mutableStateOf<GroupPost?>(null) }
     val context = LocalContext.current
     val navController = LocalSmartNavigationController.current
 
     val isOwner = group.adminId == currentUser.id
-    val isMember = isOwner || group.isMember || group.members.contains(currentUser.id)
-    val canPost = isOwner || (isMember && group.memberPostingAllowed)
+    val isGroupAdmin = isOwner || groupMembersInfo.any {
+        it.userId == currentUser.id && it.role.equals("admin", ignoreCase = true)
+    }
+    val isMember = isOwner || isGroupAdmin || group.isMember || group.members.contains(currentUser.id)
+    val canPost = isOwner || isGroupAdmin || (isMember && group.memberPostingAllowed)
 
     val catColor = when (group.category) {
         "recruitment" -> Color(0xFF45BD62)
@@ -1257,7 +1270,8 @@ fun GroupDetailScreen(
                             onSavePost?.invoke(post)
                                 ?: Toast.makeText(context, "Post saved to your bookmarks", Toast.LENGTH_SHORT).show()
                         },
-                        onDelete = if (isOwner || post.author.id == currentUser.id) { { onDeletePost(post.id) } } else null,
+                        onEdit = if (isGroupAdmin || post.author.id == currentUser.id) { { editingGroupPost = post } } else null,
+                        onDelete = if (isGroupAdmin || post.author.id == currentUser.id) { { deletingGroupPost = post } } else null,
                         onProfileClick = onProfileClick,
                         onOpenGallery = { imgs, idx ->
                             val targetPost = post.toPost(group)
@@ -1724,6 +1738,43 @@ fun GroupDetailScreen(
             )
         }
     }
+
+    // Edit Group Post Modal (PUT /api/group-posts?post_id=<postId>)
+    editingGroupPost?.let { targetPost ->
+        EditGroupPostModal(
+            post = targetPost,
+            group = group,
+            currentUser = currentUser,
+            onDismiss = { editingGroupPost = null },
+            onSaved = { updated ->
+                editingGroupPost = null
+                if (activeDiscussionPost?.id == updated.id) {
+                    activeDiscussionPost = updated.toPost(group)
+                }
+                onGroupPostUpdated?.invoke(updated)
+            }
+        )
+    }
+
+    // Delete Group Post Confirmation (DELETE /api/group-posts?post_id=<postId>&user_id=<userId>)
+    deletingGroupPost?.let { targetPost ->
+        DeleteGroupPostConfirmDialog(
+            post = targetPost,
+            currentUser = currentUser,
+            onDismiss = { deletingGroupPost = null },
+            onDeleted = { deletedId ->
+                deletingGroupPost = null
+                if (activeDiscussionPost?.id == deletedId) {
+                    activeDiscussionPost = null
+                }
+                if (onGroupPostDeletedLocally != null) {
+                    onGroupPostDeletedLocally.invoke(deletedId)
+                } else {
+                    onDeletePost(deletedId)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1749,6 +1800,7 @@ fun GroupPostCard(
     onComment: () -> Unit,
     onShare: () -> Unit,
     onSave: () -> Unit = {},
+    onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onProfileClick: (Long) -> Unit,
     onOpenGallery: (List<String>, Int) -> Unit = { _, _ -> },
@@ -1860,6 +1912,17 @@ fun GroupPostCard(
                         onDismissRequest = { showMoreMenu = false },
                         modifier = Modifier.background(AppColors.bgCard)
                     ) {
+                        if (onEdit != null) {
+                            DropdownMenuItem(
+                                text = { Text("Edit Post", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = AppColors.textPrimary) },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = AppColors.primaryBlue) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onEdit()
+                                },
+                                modifier = Modifier.testTag("group_post_menu_edit_${post.id}")
+                            )
+                        }
                         if (onDelete != null) {
                             DropdownMenuItem(
                                 text = { Text("Delete Post", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color(0xFFF3425F)) },
@@ -1867,7 +1930,8 @@ fun GroupPostCard(
                                 onClick = {
                                     showMoreMenu = false
                                     onDelete()
-                                }
+                                },
+                                modifier = Modifier.testTag("group_post_menu_delete_${post.id}")
                             )
                         }
                         DropdownMenuItem(

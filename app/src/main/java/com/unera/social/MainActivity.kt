@@ -388,6 +388,14 @@ fun FeatheredApp(
                 viewModel.openProductById(pid)
             }
         ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.unera.social.ui.components.LocalOnPostUpdated provides { updatedPost ->
+                    viewModel.applyUpdatedPost(updatedPost)
+                },
+                com.unera.social.ui.components.LocalOnPostDeletedLocally provides { deletedPost ->
+                    viewModel.removeDeletedPostLocally(deletedPost.id, deletedPost)
+                }
+            ) {
             val screenModifier = Modifier.padding(innerPadding)
 
             Box(
@@ -433,7 +441,7 @@ fun FeatheredApp(
                         groups = uiState.groups,
                         groupSuggestions = uiState.groupSuggestions,
                         isFeedLoading = uiState.isFeedLoading,
-                        onRefresh = { viewModel.refreshFeed() },
+                        onRefresh = { viewModel.refreshFeed(forceRefresh = true) },
                         onOpenCreatePost = { viewModel.setShowCreatePostDialog(true) },
                         onPhotoClick = { viewModel.setShowCreatePostDialog(true, "photo") },
                         onVideoClick = { viewModel.setShowCreatePostDialog(true, "video") },
@@ -546,7 +554,7 @@ fun FeatheredApp(
                             if (uiState.isGuest) viewModel.openAuth("login") else viewModel.setShowCreateProductDialog(true)
                         },
                         onToggleSaveProduct = { viewModel.toggleSaveProduct(it) },
-                        onRefresh = { viewModel.refreshLiveProducts() },
+                        onRefresh = { viewModel.refreshLiveProducts(forceRefresh = true) },
                         onNavigateBack = { viewModel.setScreen(Screen.FEED) },
                         modifier = screenModifier
                     )
@@ -572,6 +580,7 @@ fun FeatheredApp(
                         onAddComment = { postId, comment -> viewModel.addComment(postId, comment) },
                         onAddReply = { postId, parentId, reply -> viewModel.addReply(postId, parentId, reply) },
                         onSharePost = { viewModel.sharePost(it) },
+                        onShareEvent = { post, destination -> viewModel.sharePost(post, destination) },
                         onOpenCreateEvent = {
                             if (uiState.isGuest) viewModel.openAuth("login") else viewModel.setShowCreateEventDialog(true)
                         },
@@ -945,6 +954,8 @@ fun FeatheredApp(
                             else viewModel.addGroupPostComment(pid, text)
                         },
                         onDeletePost = { viewModel.deleteGroupPost(it) },
+                        onGroupPostUpdated = { viewModel.applyUpdatedGroupPost(it) },
+                        onGroupPostDeletedLocally = { viewModel.removeDeletedGroupPostLocally(it) },
                         onSharePost = {
                             if (uiState.isGuest) viewModel.openAuth("login")
                             else viewModel.shareGroupPost(it)
@@ -1233,6 +1244,7 @@ fun FeatheredApp(
                     onRsvpEvent = { id, target, prev -> viewModel.rsvpEvent(id, target, prev) },
                     modifier = screenModifier
                 )
+            }
             }
             }
         }

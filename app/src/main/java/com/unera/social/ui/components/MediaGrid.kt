@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.unera.social.data.FeedMediaTier
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
 
@@ -76,7 +77,8 @@ fun MediaGrid(
     onImageClick: ((Int) -> Unit)? = null,
     maxHeight: Dp = 580.dp,
     gap: Dp = 2.dp,
-    enableInternalPreview: Boolean = true
+    enableInternalPreview: Boolean = true,
+    mediaTier: FeedMediaTier = FeedMediaTier.FEED
 ) {
     if (media.isEmpty()) return
 
@@ -99,28 +101,29 @@ fun MediaGrid(
     ) {
         when (media.size) {
             1 -> {
-                // Single image layout - preserves natural aspect ratio without excessive zooming/cropping
+                // Single image layout - uses optimized feed variant in feed (full only when tapped in lightbox)
                 val item = media[0]
-                val displayUrl = item.full ?: item.feed ?: item.url
+                val feedUrl = item.feed ?: item.url
+                val fullUrl = item.full ?: feedUrl
                 val metaRatio = remember(item.width, item.height) {
                     if (item.width != null && item.height != null && item.width > 0 && item.height > 0) {
                         item.width.toFloat() / item.height.toFloat()
                     } else null
                 }
-                var naturalRatio by remember(displayUrl, metaRatio) { mutableStateOf(metaRatio) }
+                var naturalRatio by remember(feedUrl, metaRatio) { mutableStateOf(metaRatio) }
 
                 val versions = item.versions ?: ImageVersions(
-                    original = displayUrl,
-                    high = displayUrl,
-                    medium = item.feed ?: item.url,
-                    low = item.thumb ?: item.url
+                    original = fullUrl,
+                    high = feedUrl,
+                    medium = feedUrl,
+                    low = item.thumb ?: feedUrl
                 )
 
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clipToBounds()
-                        .clickable { handleClick(displayUrl, 0) }
+                        .clickable { handleClick(fullUrl, 0) }
                         .testTag("media_grid_item_0")
                 ) {
                     val rawRatio = naturalRatio
@@ -151,6 +154,7 @@ fun MediaGrid(
                             urls = versions,
                             contentDescription = item.alt ?: "Post image",
                             contentScale = scaleMode,
+                            loadTier = mediaTier,
                             onAspectRatioDetected = { detected ->
                                 if (naturalRatio == null && detected > 0f) {
                                     naturalRatio = detected
@@ -176,6 +180,7 @@ fun MediaGrid(
                     MediaGridTile(
                         item = media[0],
                         index = 0,
+                        mediaTier = mediaTier,
                         modifier = Modifier
                             .weight(1f)
                             .height(320.dp),
@@ -184,6 +189,7 @@ fun MediaGrid(
                     MediaGridTile(
                         item = media[1],
                         index = 1,
+                        mediaTier = mediaTier,
                         modifier = Modifier
                             .weight(1f)
                             .height(320.dp),
@@ -206,6 +212,7 @@ fun MediaGrid(
                     MediaGridTile(
                         item = media[0],
                         index = 0,
+                        mediaTier = mediaTier,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
@@ -222,6 +229,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[1],
                             index = 1,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
@@ -230,6 +238,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[2],
                             index = 2,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
@@ -256,6 +265,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[0],
                             index = 0,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(260.dp),
@@ -264,6 +274,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[1],
                             index = 1,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(260.dp),
@@ -279,6 +290,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[2],
                             index = 2,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(260.dp),
@@ -287,6 +299,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = media[3],
                             index = 3,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(260.dp),
@@ -318,6 +331,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = visibleItems[0],
                             index = 0,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(250.dp),
@@ -326,6 +340,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = visibleItems[1],
                             index = 1,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(250.dp),
@@ -341,6 +356,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = visibleItems[2],
                             index = 2,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(170.dp),
@@ -349,6 +365,7 @@ fun MediaGrid(
                         MediaGridTile(
                             item = visibleItems[3],
                             index = 3,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(170.dp),
@@ -358,6 +375,7 @@ fun MediaGrid(
                             item = visibleItems[4],
                             index = 4,
                             extraCount = if (extra > 0) extra else 0,
+                            mediaTier = mediaTier,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(170.dp),
@@ -391,7 +409,8 @@ fun MediaGrid(
     onImageClick: ((Int) -> Unit)? = null,
     maxHeight: Dp = 580.dp,
     gap: Dp = 2.dp,
-    enableInternalPreview: Boolean = true
+    enableInternalPreview: Boolean = true,
+    mediaTier: FeedMediaTier = FeedMediaTier.FEED
 ) {
     val mediaItems = remember(images) {
         images.mapIndexed { idx, url -> MediaItem(url = url, alt = "Photo ${idx + 1}") }
@@ -403,7 +422,8 @@ fun MediaGrid(
         onImageClick = onImageClick,
         maxHeight = maxHeight,
         gap = gap,
-        enableInternalPreview = enableInternalPreview
+        enableInternalPreview = enableInternalPreview,
+        mediaTier = mediaTier
     )
 }
 
@@ -416,14 +436,16 @@ fun MediaGridTile(
     index: Int,
     modifier: Modifier = Modifier,
     extraCount: Int = 0,
+    mediaTier: FeedMediaTier = FeedMediaTier.FEED,
     onClick: () -> Unit
 ) {
-    val displayUrl = item.full ?: item.feed ?: item.url
+    val feedUrl = item.feed ?: item.url
+    val fullUrl = item.full ?: feedUrl
     val versions = item.versions ?: ImageVersions(
-        original = displayUrl,
-        high = displayUrl,
-        medium = item.feed ?: item.url,
-        low = item.thumb ?: item.url
+        original = fullUrl,
+        high = feedUrl,
+        medium = feedUrl,
+        low = item.thumb ?: feedUrl
     )
 
     Box(
@@ -437,6 +459,7 @@ fun MediaGridTile(
             urls = versions,
             contentDescription = item.alt ?: "Post image ${index + 1}",
             contentScale = ContentScale.Crop,
+            loadTier = mediaTier,
             modifier = Modifier
                 .fillMaxSize()
                 .clipToBounds()

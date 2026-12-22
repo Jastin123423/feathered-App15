@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,8 +39,12 @@ import coil.compose.AsyncImage
 import com.unera.social.data.PostsApiService
 import com.unera.social.model.*
 import com.unera.social.ui.components.*
+import com.unera.social.ui.navigation.DestinationType
+import com.unera.social.ui.navigation.LocalSmartNavigationController
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 // Feathered Semantic Tokens
 private val BrandBlue = Color(0xFF1877F2)
@@ -62,11 +68,17 @@ fun EventsScreen(
     onAddComment: ((Long, String) -> Unit)? = null,
     onAddReply: ((Long, Long, String) -> Unit)? = null,
     onSharePost: ((Long) -> Unit)? = null,
+    onShareEvent: ((Post, String) -> Unit)? = null,
     onOpenCreateEvent: () -> Unit,
     onProfileClick: ((Long) -> Unit)? = null,
     allUsers: List<User> = emptyList(),
     modifier: Modifier = Modifier
 ) {
+    val listState = rememberRestoredLazyListState(key = "EVENTS")
+    val eventsContext = LocalContext.current
+    val navController = LocalSmartNavigationController.current
+    val eventsScope = rememberCoroutineScope()
+
     val viewerCountry = remember(currentUser?.location) { resolveUserCountry(currentUser?.location) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
@@ -124,10 +136,139 @@ fun EventsScreen(
             }
         }
 
-        // Sort
-        when (selectedSort) {
+        // Sort & deduplicate for stable LazyColumn keys
+        val sorted = when (selectedSort) {
             "Popular" -> list.sortedByDescending { it.goingCount + it.interestedCount }
             else -> list
+        }
+        sorted.distinctBy { it.id }
+    }
+
+    // Zero-Jolt Smart Events Buffer matching FeedScreen:
+    // Applies in-place updates (RSVP, likes, comments, shares, edits, deletions) immediately without scroll jump,
+    // and surfaces a floating "New events" pill when brand-new top events arrive while scrolled deep.
+    var stableEvents by remember { mutableStateOf(filteredAndSortedEvents) }
+    var pendingFreshEvents by remember { mutableStateOf<List<Event>?>(null) }
+
+    // Immediately apply when user changes filters/search/sort
+    LaunchedEffect(selectedFilter, selectedSort, searchQuery, countryFilterMode) {
+        stableEvents = filteredAndSortedEvents
+        pendingFreshEvents = null
+    }
+
+    LaunchedEffect(filteredAndSortedEvents) {
+        val incoming = filteredAndSortedEvents
+        val current = stableEvents
+        if (current.isEmpty() || listState.firstVisibleItemIndex < 3) {
+            stableEvents = incoming
+            pendingFreshEvents = null
+        } else {
+            val currentIds = current.map { it.id }.toSet()
+            val incomingById = incoming.associateBy { it.id }
+            val currentTopId = current.firstOrNull()?.id
+            val incomingTopId = incoming.firstOrNull()?.id
+            val brandNewTop = incoming.takeWhile { it.id != currentTopId }
+                .filter { !currentIds.contains(it.id) }
+            val brandNewTopIds = brandNewTop.map { it.id }.toSet()
+
+            val updatedCurrent = current.mapNotNull { old -> incomingById[old.id] }
+            val appendedTail = incoming.filter { ev ->
+                !currentIds.contains(ev.id) && !brandNewTopIds.contains(ev.id)
+            }
+            val mergedStable = updatedCurrent + appendedTail
+            stableEvents = if (mergedStable.isNotEmpty()) mergedStable else incoming
+
+            if (brandNewTop.isNotEmpty() && incomingTopId != currentTopId) {
+                pendingFreshEvents = incoming
+            } else if (pendingFreshEvents != null && incomingTopId == currentTopId) {
+                pendingFreshEvents = null
+            }
+        }
+    }
+
+    val displayedEvents = stableEvents
+
+    // Stable item-key -> index map (zero layout shift on mutations)
+    val eventIndexByKey = remember(displayedEvents) {
+        buildMap(displayedEvents.size) {
+            displayedEvents.forEachIndexed { idx, ev ->
+                put("event_${ev.id}", idx)
+            }
+        }
+    }
+
+    // Compute currently visible event index range inside displayedEvents (3 header items above list)
+    val visibleEventRange by remember(listState, displayedEvents.size, eventIndexByKey) {
+        derivedStateOf {
+            if (displayedEvents.isEmpty()) return@derivedStateOf 0 to -1
+            val visibleIndices = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                val keyStr = info.key as? String ?: return@mapNotNull null
+                eventIndexByKey[keyStr]
+            }
+            if (visibleIndices.isNotEmpty()) {
+                visibleIndices.min() to visibleIndices.max()
+            } else {
+                val approxFirst = (listState.firstVisibleItemIndex - 3).coerceIn(0, displayedEvents.lastIndex)
+                approxFirst to (approxFirst + 1).coerceAtMost(displayedEvents.lastIndex)
+            }
+        }
+    }
+
+    // Smart Velocity-Aware Distance Prefetcher matching FeedScreen (strictly 0 KB beyond 4th event!):
+    // - Distance 0..2 toward viewport -> immediately prefetch FEED cover & 128px avatar (ready in RAM before entering screen!)
+    // - Distance 3..4 toward viewport -> after 45ms fling settle, prefetch THUMB_ONLY (starts strictly at 4th event!)
+    // - Distance > 4                  -> strictly 0 KB downloaded
+    LaunchedEffect(listState, displayedEvents) {
+        snapshotFlow { visibleEventRange }
+            .collectLatest { (firstVisible, lastVisible) ->
+                if (displayedEvents.isEmpty() || lastVisible < firstVisible) return@collectLatest
+                val windowStart = (firstVisible - 4).coerceAtLeast(0)
+                val windowEnd = (lastVisible + 4).coerceAtMost(displayedEvents.lastIndex)
+
+                // Priority 1: Visible & 1..2 items toward viewport -> ensure FEED images are ready in RAM now
+                for (i in windowStart..windowEnd) {
+                    val distance = when {
+                        i in firstVisible..lastVisible -> 0
+                        i < firstVisible -> firstVisible - i
+                        else -> i - lastVisible
+                    }
+                    if (distance <= 2) {
+                        com.unera.social.data.FeatheredMediaCache.prefetchEventForTier(
+                            context = eventsContext,
+                            event = displayedEvents[i],
+                            tier = com.unera.social.data.FeedMediaTier.FEED
+                        )
+                    }
+                }
+
+                // Brief velocity debounce so fast flings don't waste data on skipped events
+                kotlinx.coroutines.delay(45L)
+
+                // Priority 2: 3..4 items toward viewport -> warm THUMB_ONLY (starts strictly at 4th event!)
+                for (i in windowStart..windowEnd) {
+                    val distance = when {
+                        i in firstVisible..lastVisible -> 0
+                        i < firstVisible -> firstVisible - i
+                        else -> i - lastVisible
+                    }
+                    if (distance in 3..4) {
+                        com.unera.social.data.FeatheredMediaCache.prefetchEventForTier(
+                            context = eventsContext,
+                            event = displayedEvents[i],
+                            tier = com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                        )
+                    }
+                }
+            }
+    }
+
+    // Map posts by event ID once for O(1) lookup without scanning posts on every item recomposition
+    val postByEventId = remember(posts) {
+        buildMap<Long, Post>(posts.size) {
+            posts.forEach { p ->
+                val eid = p.event?.id ?: if (p.postType == "event") p.id else null
+                if (eid != null) put(eid, p)
+            }
         }
     }
 
@@ -138,6 +279,7 @@ fun EventsScreen(
             .testTag("events_screen")
     ) {
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(bottom = 96.dp),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -426,8 +568,8 @@ fun EventsScreen(
             }
 
             // 4. Events Feed List
-            if (filteredAndSortedEvents.isEmpty()) {
-                item {
+            if (displayedEvents.isEmpty()) {
+                item(key = "events_empty_state", contentType = "empty_state") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -485,15 +627,44 @@ fun EventsScreen(
                     }
                 }
             } else {
-                items(filteredAndSortedEvents, key = { it.id }) { event ->
-                    val correspondingPost = posts.find { it.event?.id == event.id || (it.postType == "event" && it.id == event.id) }
-                        ?: event.toPost()
+                itemsIndexed(
+                    items = displayedEvents,
+                    key = { _, ev -> "event_${ev.id}" },
+                    contentType = { _, _ -> "event_card" }
+                ) { index, event ->
+                    val matchedPost = postByEventId[event.id]
+                    val correspondingPost = remember(event, matchedPost) {
+                        val base = matchedPost ?: event.toPost()
+                        val resolvedPost = if (base.event != null) base else base.copy(event = event, postType = "event")
+                        // Keep latest share/like/comment counts synced cleanly between event & feed post
+                        resolvedPost.copy(
+                            sharesCount = maxOf(resolvedPost.sharesCount, event.sharesCount),
+                            likesCount = maxOf(resolvedPost.likesCount, event.likesCount),
+                            commentsCount = maxOf(resolvedPost.commentsCount, event.commentsCount)
+                        )
+                    }
+
+                    // Strict distance-based media loading tier matching FeedScreen:
+                    // Distance > 4 -> NONE (0 KB) | Distance 3..4 -> THUMB_ONLY | Distance 0..2 -> FEED
+                    val (firstVis, lastVis) = visibleEventRange
+                    val distanceFromViewport = when {
+                        lastVis < firstVis -> if (index <= 2) 0 else if (index <= 4) 3 else 5
+                        index in firstVis..lastVis -> 0
+                        index < firstVis -> firstVis - index
+                        else -> index - lastVis
+                    }
+                    val itemMediaTier = when {
+                        distanceFromViewport <= 2 -> com.unera.social.data.FeedMediaTier.FEED
+                        distanceFromViewport <= 4 -> com.unera.social.data.FeedMediaTier.THUMB_ONLY
+                        else -> com.unera.social.data.FeedMediaTier.NONE
+                    }
 
                     EventFeedItemCard(
                         event = event,
                         post = correspondingPost,
                         currentUser = currentUser,
                         isGuest = isGuest,
+                        mediaTier = itemMediaTier,
                         onRequestAuth = onRequestAuth,
                         onRsvp = { id, target, prev ->
                             onRsvpEvent?.invoke(id, target, prev) ?: run {
@@ -510,7 +681,9 @@ fun EventsScreen(
                             activeDiscussionPost = correspondingPost
                         },
                         onShare = {
-                            if (isGuest) onRequestAuth() else onSharePost?.invoke(correspondingPost.id)
+                            navController?.launchInteractiveTransition(DestinationType.OTHER) {
+                                activeSharePost = correspondingPost
+                            } ?: run { activeSharePost = correspondingPost }
                         },
                         onOpenReactions = {
                             if (isGuest) onRequestAuth() else activeReactionsPost = correspondingPost
@@ -526,6 +699,53 @@ fun EventsScreen(
                             .fillMaxWidth()
                             .height(8.dp)
                             .background(AppColors.bgScreen)
+                    )
+                }
+            }
+        }
+
+        // Zero-Jolt Floating "New events" Pill matching FeedScreen
+        AnimatedVisibility(
+            visible = pendingFreshEvents != null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+        ) {
+            Surface(
+                onClick = {
+                    val freshList = pendingFreshEvents
+                    if (freshList != null) {
+                        stableEvents = freshList
+                        pendingFreshEvents = null
+                        eventsScope.launch {
+                            listState.animateScrollToItem(0)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(24.dp),
+                color = BrandBlue,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("events_new_items_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Scroll to new events",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "New events",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -608,26 +828,27 @@ fun EventsScreen(
             )
         }
 
-        // Share Sheet Modal
+        // Share Sheet Modal (identical Share card as FeedScreen, routing directly to /api/event/share)
         activeSharePost?.let { currentPost ->
+            val dispatchEventShare: (String) -> Unit = { dest ->
+                activeSharePost = null
+                if (isGuest) {
+                    onRequestAuth()
+                } else {
+                    onShareEvent?.invoke(currentPost, dest) ?: onSharePost?.invoke(currentPost.id)
+                }
+            }
             ShareBottomSheetDialog(
                 post = currentPost,
                 onDismiss = { activeSharePost = null },
-                onShareToFeed = {
-                    activeSharePost = null
-                    if (isGuest) onRequestAuth() else onSharePost?.invoke(currentPost.id)
-                },
-                onShareToGroup = {
-                    activeSharePost = null
-                    if (isGuest) onRequestAuth() else onSharePost?.invoke(currentPost.id)
-                },
-                onSendMessage = {
-                    activeSharePost = null
-                    if (isGuest) onRequestAuth() else onSharePost?.invoke(currentPost.id)
-                },
+                onShareToFeed = { dispatchEventShare("feed") },
+                onShareToGroup = { dispatchEventShare("group") },
+                onSendMessage = { dispatchEventShare("message") },
                 onCopyLink = {
                     activeSharePost = null
-                    if (isGuest) onRequestAuth() else onSharePost?.invoke(currentPost.id)
+                    if (!isGuest) {
+                        onShareEvent?.invoke(currentPost, "copy") ?: onSharePost?.invoke(currentPost.id)
+                    }
                 }
             )
         }
@@ -647,6 +868,7 @@ fun EventFeedItemCard(
     post: Post,
     currentUser: User?,
     isGuest: Boolean,
+    mediaTier: com.unera.social.data.FeedMediaTier = com.unera.social.data.FeedMediaTier.FEED,
     onRequestAuth: () -> Unit,
     onRsvp: (Long, String, String) -> Unit,
     onLike: () -> Unit,
@@ -659,7 +881,7 @@ fun EventFeedItemCard(
     allUsers: List<User> = emptyList()
 ) {
     var showReactionDock by remember { mutableStateOf(false) }
-    var isExpandedText by remember { mutableStateOf(false) }
+    val allowAvatarDownload = mediaTier != com.unera.social.data.FeedMediaTier.NONE
 
     Card(
         modifier = Modifier
@@ -693,20 +915,18 @@ fun EventFeedItemCard(
                         event.organizer.profileImageUrl
                     } else {
                         val matched = allUsers.find { it.id == event.organizer.id }
-                        matched?.profileImageUrl?.takeIf { it.isNotBlank() }
-                            ?: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=800"
+                        matched?.profileImageUrl?.takeIf { it.isNotBlank() } ?: ""
                     }
                 }
 
-                AsyncImage(
-                    model = realOrganizerAvatar,
-                    contentDescription = realOrganizerName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, AppColors.border, CircleShape)
-                        .clickable { onProfileClick?.invoke(event.organizer.id) }
+                // Strictly 0 KB avatar when beyond 4th event; permanently cached 128px avatar within window
+                FeatheredAvatar(
+                    name = realOrganizerName,
+                    username = event.organizer.username,
+                    imageUrl = if (allowAvatarDownload) realOrganizerAvatar else "",
+                    size = 42.dp,
+                    borderWidth = 1.dp,
+                    modifier = Modifier.clickable { onProfileClick?.invoke(event.organizer.id) }
                 )
 
                 Spacer(modifier = Modifier.width(10.dp))
@@ -722,7 +942,11 @@ fun EventFeedItemCard(
                             fontWeight = FontWeight.Bold,
                             fontSize = 21.sp,
                             color = AppColors.textPrimary,
-                            modifier = Modifier.clickable { onProfileClick?.invoke(event.organizer.id) }
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clickable { onProfileClick?.invoke(event.organizer.id) }
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         VerifiedBadge(size = 21.dp)
@@ -753,6 +977,13 @@ fun EventFeedItemCard(
                         )
                     }
                 }
+
+                // 3-dots PostMenu for event Edit / Delete / Share / Copy Link / Report
+                PostMenu(
+                    item = if (post.event != null) post else post.copy(event = event, postType = "event"),
+                    currentUser = currentUser,
+                    onShare = { onShare() }
+                )
             }
 
             // 2. Post Description (if any)
@@ -764,16 +995,17 @@ fun EventFeedItemCard(
                 )
             }
 
-            // 3. Exact EventPostCard body
+            // 3. Exact EventPostCard body (strictly honors distance-based mediaTier: 0 KB beyond 4th event!)
             EventPostCard(
                 event = event,
                 currentUser = currentUser,
                 onRequestAuth = onRequestAuth,
                 onRsvp = onRsvp,
+                mediaTier = mediaTier,
                 onEventClick = onCardClick
             )
 
-            // 4. Engagement Stats Row (matching Web & Feed)
+            // 4. Engagement Stats Row (exact match to FeedScreen: 19sp React.., Discuss.., Shares)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -785,26 +1017,46 @@ fun EventFeedItemCard(
                 FacebookReactionSummaryRow(
                     likesCount = post.likesCount,
                     reactions = post.reactions,
-                    onOpenReactions = onOpenReactions
+                    onOpenReactions = onOpenReactions,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = InterFontFamily,
+                    abbreviateLabel = true,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
 
+                Spacer(modifier = Modifier.width(6.dp))
+
                 // Discussions & Shares
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = "${post.commentsCount} Discussions",
+                        text = "${formatCount(post.commentsCount)} Discuss..",
                         fontFamily = InterFontFamily,
                         color = AppColors.textSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable(onClick = onDiscuss)
                     )
-                    Text("•", fontFamily = InterFontFamily, color = AppColors.textSecondary, fontSize = 13.sp)
                     Text(
-                        text = "${post.sharesCount} Shares",
+                        text = "•",
                         fontFamily = InterFontFamily,
                         color = AppColors.textSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                    Text(
+                        text = "${formatCount(post.sharesCount)} Shares",
+                        fontFamily = InterFontFamily,
+                        color = AppColors.textSecondary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable(onClick = onShare)
                     )
                 }
@@ -812,7 +1064,7 @@ fun EventFeedItemCard(
 
             HorizontalDivider(color = AppColors.border, thickness = 1.dp)
 
-            // 5. Action Buttons Row: React, Discuss, Share
+            // 5. Action Buttons Row: React, Discuss, Share (exact match to FeedScreen — no "Share" text!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -832,15 +1084,21 @@ fun EventFeedItemCard(
                         onReact = onReact,
                         showReactionDock = showReactionDock,
                         onToggleReactionDock = { showReactionDock = it },
+                        fontSize = 19.sp,
+                        fontFamily = InterFontFamily,
                         modifier = Modifier.testTag("like_event_btn_${event.id}")
                     )
 
                     DiscussButton(
                         commentCount = post.commentsCount,
                         onClick = onDiscuss,
-                        testTag = "discuss_event_btn_${event.id}"
+                        testTag = "discuss_event_btn_${event.id}",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = InterFontFamily
                     )
 
+                    // Share Button — exact match to FeedScreen (icon-only pill, count shown only when > 0)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
@@ -851,21 +1109,23 @@ fun EventFeedItemCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            imageVector = Icons.Default.Send,
                             contentDescription = "Share",
-                            tint = AppColors.textSecondary,
+                            tint = AppColors.textPrimary,
                             modifier = Modifier
-                                .size(19.dp)
+                                .size(20.dp)
                                 .graphicsLayer(rotationZ = -35f)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Share",
-                            fontFamily = InterFontFamily,
-                            color = AppColors.textSecondary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        if (post.sharesCount > 0) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = formatCount(post.sharesCount),
+                                color = AppColors.textPrimary,
+                                fontSize = 19.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -938,12 +1198,13 @@ fun EventDetailModal(
                         .fillMaxWidth()
                         .height(280.dp)
                 ) {
-                    AsyncImage(
-                        model = event.imageUrl.ifBlank {
+                    SeamlessImage(
+                        url = event.imageUrl.ifBlank {
                             "https://images.unsplash.com/photo-1540575467063-178a50c2df87?w=800"
                         },
                         contentDescription = event.title,
                         contentScale = ContentScale.Crop,
+                        loadTier = com.unera.social.data.FeedMediaTier.FEED,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -1086,16 +1347,11 @@ fun EventDetailModal(
                                     .padding(vertical = 6.dp)
                                     .clickable { onProfileClick?.invoke(event.organizer.id) }
                             ) {
-                                AsyncImage(
-                                    model = event.organizer.profileImageUrl.ifBlank {
-                                        "https://ui-avatars.com/api/?name=${event.organizer.name}&background=1877F2&color=fff&bold=true"
-                                    },
-                                    contentDescription = "Organizer",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(AppColors.bgInput)
+                                FeatheredAvatar(
+                                    name = event.organizer.name,
+                                    username = event.organizer.username,
+                                    imageUrl = event.organizer.profileImageUrl,
+                                    size = 36.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {

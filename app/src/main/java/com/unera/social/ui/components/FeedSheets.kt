@@ -1123,7 +1123,23 @@ fun ShareBottomSheetDialog(
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        // Post Mini Preview Card
+                        val isEventShareItem = post.event != null || post.postType == "event" || post.postType == "event_share"
+                        val previewImageUrl = remember(post.mediaUrl, post.event?.imageUrl) {
+                            listOfNotNull(
+                                post.mediaUrl?.takeIf { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) },
+                                post.event?.imageUrl?.takeIf { com.unera.social.data.FeatheredMediaCache.isSafeImageUrl(it) }
+                            ).firstOrNull()
+                        }
+                        val previewTitle = remember(post.content, post.event?.title, isEventShareItem) {
+                            when {
+                                isEventShareItem && !post.event?.title.isNullOrBlank() -> post.event!!.title
+                                post.content.isNotBlank() -> post.content
+                                isEventShareItem -> "Shared event"
+                                else -> "Shared post"
+                            }
+                        }
+
+                        // Post / Event Mini Preview Card
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1132,9 +1148,12 @@ fun ShareBottomSheetDialog(
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!post.mediaUrl.isNullOrBlank()) {
+                            if (previewImageUrl != null) {
+                                val previewReq = remember(previewImageUrl) {
+                                    com.unera.social.data.FeatheredMediaCache.buildFeedRequest(context, previewImageUrl)
+                                }
                                 AsyncImage(
-                                    model = post.mediaUrl,
+                                    model = previewReq,
                                     contentDescription = "Post preview",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -1159,7 +1178,7 @@ fun ShareBottomSheetDialog(
                                     color = AppColors.textPrimary
                                 )
                                 Text(
-                                    text = post.content.ifBlank { "Shared post" },
+                                    text = previewTitle,
                                     fontSize = 12.sp,
                                     color = AppColors.textSecondary,
                                     maxLines = 2,
@@ -1206,14 +1225,27 @@ fun ShareBottomSheetDialog(
 
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        // Option: Copy Post Link
+                        // Option: Copy Post / Event Link
+                        val shareUrl = if (isEventShareItem) {
+                            "https://featheredsocial.site/events/${post.event?.id ?: post.id}"
+                        } else {
+                            "https://featheredsocial.site/post/${post.id}"
+                        }
                         ShareOptionRow(
                             icon = Icons.Default.Link,
                             iconTint = Color(0xFF1877F2),
                             iconBg = Color(0xFF1877F2).copy(alpha = 0.15f),
-                            title = "Copy Post Link",
-                            subtitle = "https://featheredsocial.site/post/${post.id}",
-                            onClick = onCopyLink
+                            title = if (isEventShareItem) "Copy Event Link" else "Copy Post Link",
+                            subtitle = shareUrl,
+                            onClick = {
+                                try {
+                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Feathered Link", shareUrl))
+                                    Toast.makeText(context, "Link copied!", Toast.LENGTH_SHORT).show()
+                                } catch (_: Exception) {
+                                }
+                                onCopyLink()
+                            }
                         )
 
                         // Option: Download Original (Slot 0 untouch upload for videos)

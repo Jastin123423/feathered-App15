@@ -146,15 +146,24 @@ object SongsApiService {
     }
 
     /**
-     * Delete song at DELETE /api/songs/{id}?user_id={id}
+     * Delete song at DELETE /api/songs?id={id}&user_id={userId}
+     * (Uses query param ?id=, NOT path segment)
      */
-    suspend fun deleteSong(songId: String, userId: Long, token: String? = null): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteSongWithResult(
+        songId: String,
+        userId: Long,
+        token: String? = null
+    ): ApiActionResult = withContext(Dispatchers.IO) {
+        if (songId.isBlank()) return@withContext ApiActionResult(false, 400, "Invalid song ID")
+        if (userId <= 0L) return@withContext ApiActionResult(false, 401, "Sign in required to delete songs")
+        var conn: HttpURLConnection? = null
         try {
-            val url = URL("$BASE_URL/api/songs/$songId?user_id=$userId")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val encodedId = java.net.URLEncoder.encode(songId.trim(), "UTF-8")
+            val url = URL("$BASE_URL/api/songs?id=$encodedId&user_id=$userId")
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 10000
+                readTimeout = 12000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 if (!token.isNullOrBlank()) {
@@ -163,12 +172,18 @@ object SongsApiService {
                 setRequestProperty("x-user-id", userId.toString())
             }
             val code = conn.responseCode
-            conn.disconnect()
-            code in 200..299
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = runCatching { BufferedReader(InputStreamReader(stream)).use { it.readText() }.trim() }.getOrDefault("")
+            parseActionResult(code, body, "Failed to delete song")
         } catch (e: Exception) {
-            e.printStackTrace()
-            false
+            ApiActionResult(false, 0, e.message ?: "Network error while deleting song")
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    suspend fun deleteSong(songId: String, userId: Long, token: String? = null): Boolean {
+        return deleteSongWithResult(songId, userId, token).success
     }
 
     /**

@@ -28,7 +28,8 @@ data class LiveReactResult(
 data class LiveShareResult(
     val success: Boolean,
     val sharesCount: Int,
-    val newPost: Post? = null
+    val newPost: Post? = null,
+    val error: String? = null
 )
 
 /**
@@ -686,11 +687,15 @@ data class AddCommentResult(
         destination: String = "feed",
         message: String = ""
     ): LiveShareResult = withContext(Dispatchers.IO) {
-        val isGroup = post.groupId != null || post.postType == "group_post"
-        val isMusic = post.song != null || post.postType == "music" || post.postType == "song"
-        val isProduct = post.product != null || post.postType == "product" || post.postType == "marketplace"
-        val isEvent = post.event != null || post.postType == "event"
-        val isStory = post.story != null || post.postType == "story"
+        val isEvent = post.event != null ||
+            post.postType == "event" ||
+            post.postType == "event_share" ||
+            post.sharedPost?.event != null ||
+            post.sharedPost?.postType == "event"
+        val isGroup = (post.groupId != null || post.postType == "group_post") && !isEvent
+        val isMusic = (post.song != null || post.postType == "music" || post.postType == "song") && !isEvent
+        val isProduct = (post.product != null || post.postType == "product" || post.postType == "marketplace") && !isEvent
+        val isStory = (post.story != null || post.postType == "story") && !isEvent
 
         val endpointUrl: String
         val payload = JSONObject()
@@ -700,6 +705,14 @@ data class AddCommentResult(
         val isoDate = isoFormat.format(Date())
 
         when {
+            isEvent -> {
+                val eventId = post.event?.id ?: post.sharedPost?.event?.id ?: post.id
+                endpointUrl = "$BASE_URL/api/event/share"
+                payload.put("event_id", eventId)
+                payload.put("destination", destination.ifBlank { "feed" })
+                payload.put("item_type", "event")
+                if (message.isNotBlank()) payload.put("message", message)
+            }
             isGroup -> {
                 endpointUrl = "$BASE_URL/api/groups/posts/share"
                 payload.put("user_id", userId)
@@ -731,17 +744,6 @@ data class AddCommentResult(
                 payload.put("product_id", productId)
                 if (message.isNotBlank()) payload.put("message", message)
             }
-            isEvent -> {
-                val eventId = post.event?.id ?: post.id
-                endpointUrl = "$BASE_URL/api/events/$eventId/share"
-                payload.put("user_id", userId)
-                payload.put("destination", destination)
-                payload.put("shared_at", isoDate)
-                payload.put("item_type", "event")
-                payload.put("post_id", post.id)
-                payload.put("event_id", eventId)
-                if (message.isNotBlank()) payload.put("message", message)
-            }
             isStory -> {
                 val storyId = post.story?.id ?: post.id
                 endpointUrl = "$BASE_URL/api/stories/$storyId/share"
@@ -768,7 +770,7 @@ data class AddCommentResult(
                 doOutput = true
                 connectTimeout = 12000
                 readTimeout = 12000
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("x-user-id", userId.toString())
@@ -780,36 +782,50 @@ data class AddCommentResult(
             }
 
             val code = conn.responseCode
-            if (code in 200..299) {
-                val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                conn.disconnect()
-                if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val success = root.optBoolean("success", true)
-                    val sharesCount = when {
-                        root.has("shares_count") -> root.optInt("shares_count")
-                        root.has("shares") -> root.optInt("shares")
-                        else -> post.sharesCount + 1
-                    }
-                    val postObj = root.optJSONObject("post")
-                    val newPost = if (postObj != null) {
-                        PostsApiService.parseFeedItemToPostExternal(postObj)
-                    } else null
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.let { s ->
+                BufferedReader(InputStreamReader(s)).use { it.readText() }.trim()
+            }.orEmpty()
+            conn.disconnect()
 
+            if (responseText.startsWith("{")) {
+                val root = JSONObject(responseText)
+                val success = (code in 200..299) && root.optBoolean("success", true)
+                val errorMsg = root.optString("error", root.optString("message", ""))
+                    .takeIf { !success && it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                if (!success) {
                     return@withContext LiveShareResult(
-                        success = success,
-                        sharesCount = sharesCount,
-                        newPost = newPost
+                        success = false,
+                        sharesCount = post.sharesCount,
+                        error = errorMsg
                     )
                 }
-            } else {
-                conn.disconnect()
+                val sharesCount = when {
+                    root.has("shares_count") -> root.optInt("shares_count")
+                    root.has("shares") -> root.optInt("shares")
+                    else -> post.sharesCount + 1
+                }
+                val postObj = root.optJSONObject("post")
+                val newPost = if (postObj != null) {
+                    PostsApiService.parseFeedItemToPostExternal(postObj)
+                } else null
+
+                return@withContext LiveShareResult(
+                    success = true,
+                    sharesCount = sharesCount,
+                    newPost = newPost
+                )
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            return@withContext LiveShareResult(
+                success = false,
+                sharesCount = post.sharesCount,
+                error = e.message
+            )
         }
 
-        LiveShareResult(success = false, sharesCount = post.sharesCount + 1)
+        LiveShareResult(success = false, sharesCount = post.sharesCount)
     }
 
     // =========================================================================
