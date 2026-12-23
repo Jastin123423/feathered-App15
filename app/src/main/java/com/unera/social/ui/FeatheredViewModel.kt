@@ -33,6 +33,7 @@ import com.unera.social.data.PresenceStatus
 import com.unera.social.data.CallEvent
 import android.widget.Toast
 import com.unera.social.data.ChatMediaStorageManager
+import com.unera.social.data.ChatTimestampFormatter
 import com.unera.social.data.SavedPostsManager
 import com.unera.social.data.SmartNavigationCache
 import com.unera.social.data.SocialEntityParser
@@ -95,6 +96,12 @@ data class FeatheredUiState(
     val isFeedAdsLoading: Boolean = false,
     val userProfilePosts: Map<Long, List<Post>> = emptyMap(),
     val isProfilePostsLoading: Boolean = false,
+    val userProfileFollowerIds: Map<Long, List<Long>> = emptyMap(),
+    val userProfileFollowers: Map<Long, List<User>> = emptyMap(),
+    val loadingProfileFollowersForId: Long? = null,
+    val loadingMoreProfileFollowersForId: Long? = null,
+    val birthdayFollowerUsers: List<User> = emptyList(),
+    val isBirthdaysLoading: Boolean = false,
     val stories: List<Story> = emptyList(),
     val isStoriesLoading: Boolean = false,
     val storyViewers: Map<Long, List<StoryViewer>> = emptyMap(),
@@ -1430,6 +1437,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                             }
                         }
                     }
+                    Screen.BIRTHDAYS -> {
+                        loadFollowerBirthdays(forceRefresh = true)
+                    }
                     else -> Unit
                 }
             },
@@ -2039,6 +2049,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             val targetUser = state.users.find { it.id == userId }
                 ?: state.peopleYouMayKnow.find { it.id == userId }
                 ?: state.discoverProfiles.find { it.id == userId }
+                ?: state.userProfileFollowers.values.flatten().find { it.id == userId }
                 ?: state.posts.find { it.author.id == userId || it.userId == userId }?.author
                 ?: (if (state.selectedUserProfile?.id == userId) state.selectedUserProfile else null)
             val currentFollowing = targetUser?.isFollowing ?: false
@@ -2104,9 +2115,47 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 } else sel
             }
 
+            val updatedProfileFollowers = state.userProfileFollowers.mapValues { (ownerId, list) ->
+                val updatedItems = list.map { u ->
+                    if (u.id == userId) u.copy(isFollowing = newFollowing, followersCount = newCount) else u
+                }
+                if (ownerId == userId) {
+                    if (newFollowing) {
+                        if (updatedItems.any { it.id == currentUid }) updatedItems else listOf(updatedCurrentUser) + updatedItems
+                    } else {
+                        updatedItems.filter { it.id != currentUid }
+                    }
+                } else {
+                    updatedItems
+                }
+            }
+            val updatedProfileFollowerIds = state.userProfileFollowerIds.mapValues { (ownerId, ids) ->
+                if (ownerId == userId) {
+                    if (newFollowing) {
+                        if (currentUid in ids) ids else listOf(currentUid) + ids
+                    } else {
+                        ids.filter { it != currentUid }
+                    }
+                } else ids
+            }
+
+            val updatedFollowingUsers = if (newFollowing) {
+                val baseUser = targetUser?.copy(isFollowing = true, followersCount = newCount)
+                if (baseUser != null && state.followingUsers.none { it.id == userId }) {
+                    state.followingUsers + baseUser
+                } else {
+                    state.followingUsers.map { u ->
+                        if (u.id == userId) u.copy(isFollowing = true, followersCount = newCount) else u
+                    }
+                }
+            } else {
+                state.followingUsers.filter { it.id != userId }
+            }
+
             state.copy(
                 currentUser = updatedCurrentUser,
                 users = updatedUsers,
+                followingUsers = updatedFollowingUsers,
                 peopleYouMayKnow = updatedPymk,
                 discoverProfiles = updatedDiscoverProfiles,
                 selectedUserProfile = updatedSelectedProfile,
@@ -2114,7 +2163,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 posts = updatedPosts,
                 videoPosts = updatedVideoPosts,
                 stories = updatedStories,
-                userProfilePosts = updatedUserProfPosts
+                userProfilePosts = updatedUserProfPosts,
+                userProfileFollowers = updatedProfileFollowers,
+                userProfileFollowerIds = updatedProfileFollowerIds
             )
         }
         viewModelScope.launch {
@@ -2132,6 +2183,32 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     val followersCount = targetData.followers.size
                     val followingCount = targetData.following.size
 
+                    val syncedFollowingUsers = if (isF) {
+                        val existing = nextState.followingUsers.find { it.id == userId }
+                        if (existing != null) {
+                            nextState.followingUsers.map {
+                                if (it.id == userId) it.copy(
+                                    followersCount = followersCount,
+                                    followingCount = followingCount,
+                                    isFollowing = true
+                                ) else it
+                            }
+                        } else {
+                            val found = nextState.users.find { it.id == userId }
+                                ?: nextState.userProfileFollowers.values.flatten().find { it.id == userId }
+                                ?: nextState.discoverProfiles.find { it.id == userId }
+                            if (found != null) {
+                                nextState.followingUsers + found.copy(
+                                    followersCount = followersCount,
+                                    followingCount = followingCount,
+                                    isFollowing = true
+                                )
+                            } else nextState.followingUsers
+                        }
+                    } else {
+                        nextState.followingUsers.filter { it.id != userId }
+                    }
+
                     nextState = nextState.copy(
                         users = nextState.users.map {
                             if (it.id == userId) it.copy(
@@ -2140,6 +2217,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                                 isFollowing = isF
                             ) else it
                         },
+                        followingUsers = syncedFollowingUsers,
                         peopleYouMayKnow = nextState.peopleYouMayKnow.map {
                             if (it.id == userId) it.copy(
                                 followersCount = followersCount,
@@ -2161,6 +2239,20 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                                 isFollowing = isF
                             )
                         } else nextState.selectedUserProfile,
+                        userProfileFollowerIds = nextState.userProfileFollowerIds + (userId to targetData.followers),
+                        userProfileFollowers = nextState.userProfileFollowers.mapValues { (ownerId, list) ->
+                            val synced = list.map { u ->
+                                if (u.id == userId) u.copy(
+                                    followersCount = followersCount,
+                                    followingCount = followingCount,
+                                    isFollowing = isF
+                                ) else u
+                            }
+                            if (ownerId == userId) {
+                                val exactSet = targetData.followers.toSet()
+                                synced.filter { it.id in exactSet }
+                            } else synced
+                        },
                         posts = nextState.posts.map { post ->
                             if (post.author.id == userId || post.userId == userId) {
                                 post.copy(author = post.author.copy(
@@ -4710,7 +4802,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 state.copy(
                     conversations = updated,
-                    activeConversationId = activeIdForPolling
+                    activeConversationId = activeIdForPolling,
+                    recipientOnline = conv.participant.isOnline,
+                    recipientLastSeen = null
                 )
             }
             startInChatPolling(activeIdForPolling, otherId, resolvedCid ?: conv.rawConversationId)
@@ -4843,7 +4937,13 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     fun closeConversation() {
         inChatPollJob?.cancel()
         inChatPollJob = null
-        _uiState.update { it.copy(activeConversationId = null) }
+        _uiState.update {
+            it.copy(
+                activeConversationId = null,
+                recipientOnline = false,
+                recipientLastSeen = null
+            )
+        }
     }
 
     fun sendMessage(
@@ -4869,6 +4969,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         val context = getApplication<Application>().applicationContext
         val token = UserSessionManager.getAuthToken(context)
 
+        val nowIso = ChatTimestampFormatter.nowIsoUtc()
         val tempId = "temp_${System.currentTimeMillis()}"
         val isCall = trimmed.contains("call", ignoreCase = true)
         val optimisticMsg = ChatMessage(
@@ -4876,9 +4977,11 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             senderId = uid,
             recipientId = recipientId,
             text = trimmed,
-            timestamp = "Just now",
+            timestamp = "now",
+            createdAt = nowIso,
             isMine = true,
-            isDelivered = true,
+            isSeen = false,
+            isDelivered = false,
             attachments = attachments,
             parentMessageId = replyToId?.toString(),
             isCallMessage = isCall,
@@ -4900,7 +5003,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     } else ""
                     c.copy(
                         lastMessage = preview,
-                        lastTimestamp = if (hideCallerMissedPreview) c.lastTimestamp else "Just now",
+                        lastTimestamp = if (hideCallerMissedPreview) c.lastTimestamp else nowIso,
                         messages = c.messages + optimisticMsg
                     )
                 } else c
@@ -6237,26 +6340,424 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun applyFollowDataToProfile(userId: Long, followData: FollowDataResult) {
         val currentUid = _uiState.value.currentUser.id
-        val isF = followData.followers.contains(currentUid)
+        val exactFollowerIds = followData.followers.filter { it > 0L && it != userId }.distinct()
+        val isF = exactFollowerIds.contains(currentUid)
         _uiState.update { state ->
             val updatedProfile = if (state.selectedUserProfile?.id == userId) {
                 state.selectedUserProfile?.copy(
-                    followersCount = followData.followers.size,
+                    followersCount = exactFollowerIds.size,
                     followingCount = followData.following.size,
                     isFollowing = isF
                 )
             } else state.selectedUserProfile
             updatedProfile?.let { SmartNavigationCache.cacheProfile(it) }
+
+            val mergedUsers = if (followData.followerUsers.isNotEmpty()) {
+                val existingIds = state.users.map { it.id }.toSet()
+                state.users + followData.followerUsers.filter { it.id !in existingIds }
+            } else {
+                state.users
+            }
+
             state.copy(
                 selectedUserProfile = updatedProfile,
-                users = state.users.map {
+                userProfileFollowerIds = state.userProfileFollowerIds + (userId to exactFollowerIds),
+                users = mergedUsers.map {
                     if (it.id == userId) it.copy(
-                        followersCount = followData.followers.size,
+                        followersCount = exactFollowerIds.size,
                         followingCount = followData.following.size,
                         isFollowing = isF
                     ) else it
                 }
             )
+        }
+    }
+
+    private fun buildKnownUsersMap(state: FeatheredUiState): Map<Long, User> {
+        val map = LinkedHashMap<Long, User>()
+        fun putIfBetter(u: User) {
+            if (u.id <= 0L) return
+            val existing = map[u.id]
+            if (existing == null) {
+                map[u.id] = u
+            } else {
+                map[u.id] = existing.copy(
+                    name = existing.name.ifBlank { u.name },
+                    username = existing.username.ifBlank { u.username },
+                    profileImageUrl = existing.profileImageUrl.ifBlank { u.profileImageUrl },
+                    location = existing.location.ifBlank { u.location },
+                    birthDate = existing.birthDate?.takeIf { it.isNotBlank() } ?: u.birthDate?.takeIf { it.isNotBlank() },
+                    isVerified = existing.isVerified || u.isVerified,
+                    isFollowing = existing.isFollowing || u.isFollowing
+                )
+            }
+        }
+        if (state.currentUser.id > 0L) putIfBetter(state.currentUser)
+        state.selectedUserProfile?.let(::putIfBetter)
+        state.users.forEach(::putIfBetter)
+        state.discoverProfiles.forEach(::putIfBetter)
+        state.followingUsers.forEach { putIfBetter(it.copy(isFollowing = true)) }
+        state.peopleYouMayKnow.forEach(::putIfBetter)
+        state.userProfileFollowers.values.flatten().forEach(::putIfBetter)
+        state.birthdayFollowerUsers.forEach(::putIfBetter)
+        state.posts.forEach { putIfBetter(it.author) }
+        state.videoPosts.forEach { putIfBetter(it.author) }
+        state.conversations.forEach { putIfBetter(it.participant) }
+        return map
+    }
+
+    private fun collectViewerFollowingIds(state: FeatheredUiState): Set<Long> {
+        val ids = HashSet<Long>()
+        state.followingUsers.forEach { if (it.id > 0L) ids.add(it.id) }
+        state.users.forEach { if (it.id > 0L && it.isFollowing) ids.add(it.id) }
+        state.discoverProfiles.forEach { if (it.id > 0L && it.isFollowing) ids.add(it.id) }
+        state.peopleYouMayKnow.forEach { if (it.id > 0L && it.isFollowing) ids.add(it.id) }
+        state.userProfileFollowers.values.flatten().forEach { if (it.id > 0L && it.isFollowing) ids.add(it.id) }
+        return ids
+    }
+
+    /**
+     * Loads the exact followers of [profileUserId] from /api/user-follows/list?userId={profileUserId}
+     * and resolves only the initial batch of 5 follower profiles (saving DB & bandwidth).
+     */
+    fun loadProfileFollowers(profileUserId: Long, forceRefresh: Boolean = false) {
+        if (profileUserId <= 0L) return
+        val snapshot = _uiState.value
+        if (snapshot.loadingProfileFollowersForId == profileUserId) return
+
+        val existingIds = snapshot.userProfileFollowerIds[profileUserId]
+        val existingLoaded = snapshot.userProfileFollowers[profileUserId]
+        if (!forceRefresh && existingIds != null && existingLoaded != null &&
+            existingLoaded.size >= minOf(5, existingIds.size)
+        ) {
+            return
+        }
+
+        _uiState.update { it.copy(loadingProfileFollowersForId = profileUserId) }
+
+        launchSafe {
+            try {
+                val context = getApplication<Application>().applicationContext
+                val token = UserSessionManager.getAuthToken(context)
+
+                val followData = if (forceRefresh || existingIds == null) {
+                    UserApiService.fetchUserFollowData(profileUserId)
+                } else null
+
+                val exactFollowerIds = (followData?.followers ?: existingIds.orEmpty())
+                    .filter { it > 0L && it != profileUserId }
+                    .distinct()
+
+                if (followData != null) {
+                    applyFollowDataToProfile(profileUserId, followData)
+                }
+
+                if (exactFollowerIds.isEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            userProfileFollowerIds = state.userProfileFollowerIds + (profileUserId to emptyList()),
+                            userProfileFollowers = state.userProfileFollowers + (profileUserId to emptyList()),
+                            loadingProfileFollowersForId = if (state.loadingProfileFollowersForId == profileUserId) null else state.loadingProfileFollowersForId
+                        )
+                    }
+                    return@launchSafe
+                }
+
+                val latestState = _uiState.value
+                val knownMap = buildKnownUsersMap(latestState).toMutableMap()
+                followData?.followerUsers?.forEach { knownMap[it.id] = it }
+                val viewerUid = latestState.currentUser.id
+                val myLiveFollowData = if (viewerUid > 0L) {
+                    if (viewerUid == profileUserId && followData != null) followData
+                    else UserApiService.fetchUserFollowData(viewerUid)
+                } else null
+                val authoritativeFollowingIds: Set<Long>? = myLiveFollowData?.following
+                    ?.filter { it > 0L }
+                    ?.toSet()
+                val followingIds = authoritativeFollowingIds ?: collectViewerFollowingIds(latestState)
+
+                val firstBatchIds = exactFollowerIds.take(5)
+                val missingIds = firstBatchIds.filter { id ->
+                    val existing = knownMap[id]
+                    existing == null || existing.name.isBlank()
+                }
+                val fetchedUsers = if (missingIds.isNotEmpty()) {
+                    UserApiService.fetchUsersByIds(missingIds, token)
+                } else emptyList()
+                fetchedUsers.forEach { knownMap[it.id] = it }
+
+                val resolvedBatch = firstBatchIds.mapNotNull { id ->
+                    knownMap[id]?.let { u ->
+                        val isFollowed = if (authoritativeFollowingIds != null) {
+                            id in authoritativeFollowingIds
+                        } else {
+                            u.isFollowing || (id in followingIds)
+                        }
+                        u.copy(isFollowing = isFollowed)
+                    }
+                }
+
+                _uiState.update { state ->
+                    val existingUserIds = state.users.map { it.id }.toSet()
+                    val combinedUsers = state.users + fetchedUsers.filter { it.id !in existingUserIds }
+                    val syncedUsers = if (authoritativeFollowingIds != null) {
+                        combinedUsers.map { u -> u.copy(isFollowing = u.id in authoritativeFollowingIds) }
+                    } else combinedUsers
+                    val syncedFollowingUsers = if (authoritativeFollowingIds != null) {
+                        state.followingUsers.filter { it.id in authoritativeFollowingIds }
+                    } else state.followingUsers
+                    state.copy(
+                        users = syncedUsers,
+                        followingUsers = syncedFollowingUsers,
+                        userProfileFollowerIds = state.userProfileFollowerIds + (profileUserId to exactFollowerIds),
+                        userProfileFollowers = state.userProfileFollowers + (profileUserId to resolvedBatch),
+                        loadingProfileFollowersForId = if (state.loadingProfileFollowersForId == profileUserId) null else state.loadingProfileFollowersForId
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingProfileFollowersForId = if (state.loadingProfileFollowersForId == profileUserId) null else state.loadingProfileFollowersForId
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Loads the next 5 followers of [profileUserId] on infinite scroll.
+     */
+    fun loadMoreProfileFollowers(profileUserId: Long) {
+        if (profileUserId <= 0L) return
+        val snapshot = _uiState.value
+        if (snapshot.loadingProfileFollowersForId == profileUserId ||
+            snapshot.loadingMoreProfileFollowersForId == profileUserId
+        ) return
+
+        val exactFollowerIds = snapshot.userProfileFollowerIds[profileUserId].orEmpty()
+        val alreadyLoaded = snapshot.userProfileFollowers[profileUserId].orEmpty()
+        val loadedIds = alreadyLoaded.map { it.id }.toSet()
+        val nextBatchIds = exactFollowerIds.filter { it !in loadedIds }.take(5)
+        if (nextBatchIds.isEmpty()) return
+
+        _uiState.update { it.copy(loadingMoreProfileFollowersForId = profileUserId) }
+
+        launchSafe {
+            try {
+                val context = getApplication<Application>().applicationContext
+                val token = UserSessionManager.getAuthToken(context)
+                val latestState = _uiState.value
+                val knownMap = buildKnownUsersMap(latestState).toMutableMap()
+                val followingIds = collectViewerFollowingIds(latestState)
+
+                val missingIds = nextBatchIds.filter { id ->
+                    val existing = knownMap[id]
+                    existing == null || existing.name.isBlank()
+                }
+                val fetchedUsers = if (missingIds.isNotEmpty()) {
+                    UserApiService.fetchUsersByIds(missingIds, token)
+                } else emptyList()
+                fetchedUsers.forEach { knownMap[it.id] = it }
+
+                val newResolved = nextBatchIds.mapNotNull { id ->
+                    knownMap[id]?.let { u ->
+                        u.copy(isFollowing = u.isFollowing || (id in followingIds))
+                    }
+                }
+
+                _uiState.update { state ->
+                    val currentList = state.userProfileFollowers[profileUserId].orEmpty()
+                    val combined = (currentList + newResolved).distinctBy { it.id }
+                    val existingUserIds = state.users.map { it.id }.toSet()
+                    val mergedUsers = state.users + fetchedUsers.filter { it.id !in existingUserIds }
+                    state.copy(
+                        users = mergedUsers,
+                        userProfileFollowers = state.userProfileFollowers + (profileUserId to combined),
+                        loadingMoreProfileFollowersForId = if (state.loadingMoreProfileFollowersForId == profileUserId) null else state.loadingMoreProfileFollowersForId
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingMoreProfileFollowersForId = if (state.loadingMoreProfileFollowersForId == profileUserId) null else state.loadingMoreProfileFollowersForId
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolves remaining followers of [profileUserId] when the user searches in the Followers tab,
+     * strictly bounded to [userProfileFollowerIds] so only real followers of the profile owner can appear.
+     */
+    fun resolveProfileFollowersForSearch(profileUserId: Long) {
+        if (profileUserId <= 0L) return
+        val snapshot = _uiState.value
+        val exactFollowerIds = snapshot.userProfileFollowerIds[profileUserId].orEmpty()
+        val alreadyLoaded = snapshot.userProfileFollowers[profileUserId].orEmpty()
+        if (exactFollowerIds.isEmpty() || alreadyLoaded.size >= exactFollowerIds.size) return
+        if (snapshot.loadingMoreProfileFollowersForId == profileUserId) return
+
+        _uiState.update { it.copy(loadingMoreProfileFollowersForId = profileUserId) }
+
+        launchSafe {
+            try {
+                val context = getApplication<Application>().applicationContext
+                val token = UserSessionManager.getAuthToken(context)
+                val latestState = _uiState.value
+                val knownMap = buildKnownUsersMap(latestState).toMutableMap()
+                val followingIds = collectViewerFollowingIds(latestState)
+
+                val loadedIds = alreadyLoaded.map { it.id }.toSet()
+                val remainingIds = exactFollowerIds.filter { it !in loadedIds }
+                val missingIds = remainingIds.filter { knownMap[it] == null }
+
+                // If several followers are missing, try one lightweight directory lookup first before individual ID fetches
+                val directoryFetched = if (missingIds.size > 5) {
+                    UserApiService.fetchLiveUsers(limit = 100, offset = 0)
+                } else emptyList()
+                directoryFetched.forEach { knownMap[it.id] = it }
+
+                val stillMissing = remainingIds.filter { knownMap[it] == null }.take(40)
+                val fetchedById = if (stillMissing.isNotEmpty()) {
+                    UserApiService.fetchUsersByIds(stillMissing, token)
+                } else emptyList()
+                fetchedById.forEach { knownMap[it.id] = it }
+
+                val allResolved = exactFollowerIds.mapNotNull { id ->
+                    knownMap[id]?.let { u ->
+                        u.copy(isFollowing = u.isFollowing || (id in followingIds))
+                    }
+                }
+
+                _uiState.update { state ->
+                    val existingUserIds = state.users.map { it.id }.toSet()
+                    val newlyFetched = (directoryFetched + fetchedById).filter { it.id !in existingUserIds }
+                    state.copy(
+                        users = state.users + newlyFetched,
+                        userProfileFollowers = state.userProfileFollowers + (profileUserId to allResolved),
+                        loadingMoreProfileFollowersForId = if (state.loadingMoreProfileFollowersForId == profileUserId) null else state.loadingMoreProfileFollowersForId
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingMoreProfileFollowersForId = if (state.loadingMoreProfileFollowersForId == profileUserId) null else state.loadingMoreProfileFollowersForId
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Loads strictly the logged-in user's real followers (with their birth dates resolved)
+     * for the Birthdays page so non-followers never appear.
+     */
+    fun loadFollowerBirthdays(forceRefresh: Boolean = false) {
+        val snapshot = _uiState.value
+        val uid = snapshot.currentUser.id
+        if (uid <= 0L || snapshot.isGuest) {
+            _uiState.update { it.copy(birthdayFollowerUsers = emptyList(), isBirthdaysLoading = false) }
+            return
+        }
+        if (snapshot.isBirthdaysLoading) return
+        if (!forceRefresh && snapshot.birthdayFollowerUsers.isNotEmpty()) return
+
+        _uiState.update { it.copy(isBirthdaysLoading = true) }
+
+        launchSafe {
+            try {
+                val context = getApplication<Application>().applicationContext
+                val token = UserSessionManager.getAuthToken(context)
+
+                val followData = UserApiService.fetchUserFollowData(uid)
+                val exactFollowerIds = (followData?.followers ?: _uiState.value.userProfileFollowerIds[uid].orEmpty())
+                    .filter { it > 0L && it != uid }
+                    .distinct()
+
+                if (exactFollowerIds.isEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            birthdayFollowerUsers = emptyList(),
+                            isBirthdaysLoading = false,
+                            userProfileFollowerIds = if (followData != null) {
+                                state.userProfileFollowerIds + (uid to emptyList())
+                            } else state.userProfileFollowerIds
+                        )
+                    }
+                    return@launchSafe
+                }
+
+                val latestState = _uiState.value
+                val knownMap = buildKnownUsersMap(latestState).toMutableMap()
+                fun mergeFollower(u: User) {
+                    if (u.id <= 0L) return
+                    val existing = knownMap[u.id]
+                    if (existing == null) {
+                        knownMap[u.id] = u
+                    } else {
+                        knownMap[u.id] = existing.copy(
+                            name = existing.name.ifBlank { u.name },
+                            username = existing.username.ifBlank { u.username },
+                            profileImageUrl = existing.profileImageUrl.ifBlank { u.profileImageUrl },
+                            location = existing.location.ifBlank { u.location },
+                            birthDate = u.birthDate?.takeIf { it.isNotBlank() } ?: existing.birthDate?.takeIf { it.isNotBlank() },
+                            isVerified = existing.isVerified || u.isVerified,
+                            isFollowing = existing.isFollowing || u.isFollowing
+                        )
+                    }
+                }
+                followData?.followerUsers?.forEach(::mergeFollower)
+
+                val needProfileOrBirthDate = exactFollowerIds.filter { id ->
+                    val existing = knownMap[id]
+                    existing == null || existing.name.isBlank() || existing.birthDate.isNullOrBlank()
+                }
+
+                // Batch-enrich via directory lookup first when many followers need birthDate resolution
+                val directoryFetched = if (needProfileOrBirthDate.size > 5) {
+                    UserApiService.fetchLiveUsers(limit = 100, offset = 0)
+                } else emptyList()
+                directoryFetched.forEach(::mergeFollower)
+
+                val stillMissing = exactFollowerIds.filter { id ->
+                    val existing = knownMap[id]
+                    existing == null || existing.name.isBlank() || existing.birthDate.isNullOrBlank()
+                }.take(60)
+
+                val fetchedById = if (stillMissing.isNotEmpty()) {
+                    UserApiService.fetchUsersByIds(stillMissing, token)
+                } else emptyList()
+                fetchedById.forEach(::mergeFollower)
+
+                val resolvedFollowers = exactFollowerIds.mapNotNull { id -> knownMap[id] }
+                val enrichedById = resolvedFollowers.associateBy { it.id }
+
+                _uiState.update { state ->
+                    val existingUserIds = state.users.map { it.id }.toSet()
+                    val updatedExistingUsers = state.users.map { u ->
+                        val enriched = enrichedById[u.id]
+                        if (enriched != null) {
+                            u.copy(
+                                birthDate = enriched.birthDate?.takeIf { it.isNotBlank() } ?: u.birthDate,
+                                location = u.location.ifBlank { enriched.location },
+                                profileImageUrl = u.profileImageUrl.ifBlank { enriched.profileImageUrl }
+                            )
+                        } else u
+                    }
+                    val newlyAdded = resolvedFollowers.filter { it.id !in existingUserIds }
+                    state.copy(
+                        users = updatedExistingUsers + newlyAdded,
+                        birthdayFollowerUsers = resolvedFollowers,
+                        isBirthdaysLoading = false,
+                        userProfileFollowerIds = if (followData != null) {
+                            state.userProfileFollowerIds + (uid to exactFollowerIds)
+                        } else state.userProfileFollowerIds
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isBirthdaysLoading = false) }
+            }
         }
     }
 
@@ -8985,7 +9486,9 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 isDiscoverProfilesLoading = false,
                 isLoadingMoreDiscoverProfiles = false,
                 hasMoreDiscoverProfiles = true,
-                discoverProfilesOffset = 0
+                discoverProfilesOffset = 0,
+                birthdayFollowerUsers = emptyList(),
+                isBirthdaysLoading = false
             )
         }
         loadSavedPostsForUser(0L)

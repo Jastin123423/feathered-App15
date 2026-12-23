@@ -64,6 +64,7 @@ object MessagesCache {
                     put("text_content", msg.text)
                     put("created_at", msg.createdAt.ifBlank { msg.timestamp })
                     put("read_at", msg.readAt)
+                    put("is_seen", msg.isSeen)
                     put("delivered_at", msg.deliveredAt)
                     put("is_edited", msg.isEdited)
                     put("parent_message_id", msg.parentMessageId)
@@ -143,7 +144,9 @@ object MessagesCache {
                         else -> ""
                     }
                 }
-                val lastTime = obj.optString("last_message_at", "Just now")
+                val lastTime = obj.optString("last_message_at", "").let {
+                    if (it.isBlank() || it.equals("null", ignoreCase = true)) "now" else it
+                }
                 val unreadCount = obj.optInt("unread_count", 0)
                 val isOnline = obj.optBoolean("is_online", false)
 
@@ -159,7 +162,7 @@ object MessagesCache {
                         id = id.toString(),
                         participant = participant,
                         lastMessage = lastText,
-                        lastTimestamp = formatTimeAgo(lastTime),
+                        lastTimestamp = lastTime,
                         unreadCount = unreadCount,
                         messages = emptyList(),
                         rawConversationId = id
@@ -251,7 +254,16 @@ object MessagesCache {
         val recipientId = obj.optLong("recipient_id", 0L)
         val text = obj.optString("text_content", "").let { if (it == "null") "" else it }
         val createdAt = obj.optString("created_at", "")
-        val readAt = obj.optString("read_at").takeIf { it.isNotBlank() && it != "null" }
+        val readAt = listOf("read_at", "seen_at", "readAt", "seenAt")
+            .firstNotNullOfOrNull { key ->
+                obj.optString(key).takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }
+        val isSeenFlag = readAt != null ||
+            obj.optBoolean("is_seen", false) ||
+            obj.optBoolean("is_read", false) ||
+            obj.optBoolean("seen", false) ||
+            obj.optInt("is_seen", 0) == 1 ||
+            obj.optInt("is_read", 0) == 1
         val deliveredAt = obj.optString("delivered_at").takeIf { it.isNotBlank() && it != "null" }
         val editedAt = obj.optString("edited_at").takeIf { it.isNotBlank() && it != "null" }
         val parentMessageId = obj.optLong("parent_message_id", 0L).takeIf { it > 0 }?.toString()
@@ -294,10 +306,10 @@ object MessagesCache {
             senderId = senderId,
             recipientId = recipientId,
             text = displayText,
-            timestamp = formatTimeAgo(createdAt),
+            timestamp = ChatTimestampFormatter.formatMessageAge(createdAt),
             isMine = isMine,
-            isSeen = readAt != null,
-            isDelivered = deliveredAt != null || isMine,
+            isSeen = isSeenFlag,
+            isDelivered = deliveredAt != null || isSeenFlag,
             isEdited = editedAt != null || obj.optBoolean("is_edited", false),
             parentMessageId = parentMessageId,
             replyToText = obj.optString("reply_to_text").takeIf { it.isNotBlank() && it != "null" },

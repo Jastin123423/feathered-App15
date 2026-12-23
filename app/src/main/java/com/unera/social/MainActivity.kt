@@ -445,6 +445,7 @@ fun FeatheredApp(
                         onOpenCreatePost = { viewModel.setShowCreatePostDialog(true) },
                         onPhotoClick = { viewModel.setShowCreatePostDialog(true, "photo") },
                         onVideoClick = { viewModel.setShowCreatePostDialog(true, "video") },
+                        onCreateEventClick = { viewModel.setShowCreateEventDialog(true) },
                         onStoryClick = { viewModel.setSelectedStory(it) },
                         onLikePost = { viewModel.toggleLikePost(it) },
                         onCommentPost = { viewModel.setSelectedPostForComments(it) },
@@ -596,6 +597,7 @@ fun FeatheredApp(
                     MessagesScreen(
                         conversations = uiState.conversations,
                         followingUsers = uiState.followingUsers,
+                        allUsers = uiState.users,
                         activeConversationId = uiState.activeConversationId,
                         currentUser = uiState.currentUser,
                         isConversationsLoading = uiState.isConversationsLoading,
@@ -632,12 +634,29 @@ fun FeatheredApp(
                 }
                 Screen.PROFILE -> {
                     val activeUser = uiState.selectedUserProfile ?: uiState.currentUser
+                    val activeFollowerIds = uiState.userProfileFollowerIds[activeUser.id]
+                    val activeProfileFollowers = uiState.userProfileFollowers[activeUser.id].orEmpty()
+                    val activeFollowingIds = remember(uiState.followingUsers, uiState.users, uiState.discoverProfiles) {
+                        buildSet {
+                            uiState.followingUsers.forEach { if (it.id > 0L) add(it.id) }
+                            uiState.users.forEach { if (it.id > 0L && it.isFollowing) add(it.id) }
+                            uiState.discoverProfiles.forEach { if (it.id > 0L && it.isFollowing) add(it.id) }
+                        }
+                    }
                     ProfileScreen(
                         isGuest = uiState.isGuest,
                         onRequestAuth = { viewModel.openAuth("login") },
                         user = activeUser,
                         currentUser = uiState.currentUser,
                         allUsers = uiState.users,
+                        profileFollowers = activeProfileFollowers,
+                        profileFollowersTotalCount = activeFollowerIds?.size ?: activeUser.followersCount,
+                        isFollowersLoading = uiState.loadingProfileFollowersForId == activeUser.id,
+                        isLoadingMoreFollowers = uiState.loadingMoreProfileFollowersForId == activeUser.id,
+                        followingIds = activeFollowingIds,
+                        onLoadProfileFollowers = { uid -> viewModel.loadProfileFollowers(uid) },
+                        onLoadMoreProfileFollowers = { uid -> viewModel.loadMoreProfileFollowers(uid) },
+                        onSearchProfileFollowers = { uid -> viewModel.resolveProfileFollowersForSearch(uid) },
                         allPosts = uiState.userProfilePosts[activeUser.id] ?: uiState.posts.filter { it.author.id == activeUser.id },
                         allReels = uiState.reels,
                         allStories = uiState.stories,
@@ -736,20 +755,28 @@ fun FeatheredApp(
                 Screen.BIRTHDAYS -> {
                     BirthdaysPage(
                         currentUser = uiState.currentUser,
-                        users = uiState.users,
-                        onMessage = { userId ->
-                            val targetUser = uiState.users.find { it.id == userId }
-                            if (targetUser != null) {
-                                viewModel.startConversationWithUser(
-                                    user = targetUser,
-                                    initialDraft = "Happy Birthday ${targetUser.name}! Wishing you a wonderful day!"
-                                )
+                        users = uiState.birthdayFollowerUsers,
+                        isLoading = uiState.isBirthdaysLoading,
+                        onLoadBirthdays = { viewModel.loadFollowerBirthdays() },
+                        onMessage = { targetUser, isToday ->
+                            val recipientName = targetUser.name.trim().ifBlank { "Friend" }
+                            val wishDraft = if (isToday) {
+                                "Happy Birthday, $recipientName! 🎂🎉 Wishing you a wonderful day filled with joy, good health, and continued success in the year ahead. ✨🥳"
+                            } else {
+                                "Happy Birthday in advance, $recipientName! 🎂🎉 Wishing you a wonderful celebration tomorrow filled with joy, good health, and continued success. ✨🥳"
                             }
+                            viewModel.startConversationWithUser(
+                                user = targetUser,
+                                initialDraft = wishDraft
+                            )
                         },
                         onProfileClick = { userId ->
-                            val targetUser = uiState.users.find { it.id == userId }
+                            val targetUser = uiState.birthdayFollowerUsers.find { it.id == userId }
+                                ?: uiState.users.find { it.id == userId }
                             if (targetUser != null) {
                                 viewModel.openUserProfile(targetUser)
+                            } else {
+                                viewModel.openUserProfileById(userId)
                             }
                         },
                         onBack = { viewModel.setScreen(Screen.FEED) },

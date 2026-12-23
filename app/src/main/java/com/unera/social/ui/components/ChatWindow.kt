@@ -259,6 +259,28 @@ fun ChatWindow(
     val participant = conversation.participant
     val effectiveRecipientOnline = isRecipientOnline || participant.isOnline
 
+    // Live minute ticker so relative message ages ("now" -> "1m" -> "1 hour") and Last Seen stay current
+    var currentTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            currentTimeMs = System.currentTimeMillis()
+        }
+    }
+
+    val latestIncomingTimestamp = remember(visibleMessages) {
+        visibleMessages.lastOrNull { !it.isMine }?.let { it.createdAt.ifBlank { it.timestamp } }
+    }
+    val headerStatusText = remember(effectiveRecipientOnline, recipientLastSeen, latestIncomingTimestamp, currentTimeMs) {
+        if (effectiveRecipientOnline) {
+            "Active now"
+        } else {
+            ChatTimestampFormatter.formatLastSeen(recipientLastSeen, currentTimeMs)
+                ?: ChatTimestampFormatter.formatLastSeen(latestIncomingTimestamp, currentTimeMs)
+                ?: "Offline"
+        }
+    }
+
     val headerActionTint = if (AppColors.isLight) Color.White else Color(0xFF0084FF)
 
     Column(
@@ -348,7 +370,7 @@ fun ChatWindow(
                             }
                         }
                         Text(
-                            text = if (effectiveRecipientOnline) "Active now" else if (!recipientLastSeen.isNullOrBlank()) "Last seen $recipientLastSeen" else "Offline",
+                            text = headerStatusText,
                             fontSize = 12.sp,
                             fontFamily = InterFontFamily,
                             fontWeight = if (effectiveRecipientOnline) FontWeight.Medium else FontWeight.Normal,
@@ -357,7 +379,8 @@ fun ChatWindow(
                             } else {
                                 if (AppColors.isLight) Color(0xFFE7F3FF) else Color(0xFF8E8E93)
                             },
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -560,31 +583,6 @@ fun ChatWindow(
                 .padding(horizontal = 10.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            // Day separator at top
-            item(key = "day_divider_top") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        color = if (AppColors.isLight) AppColors.bgChip else Color(0xFF141414),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AppColors.border)
-                    ) {
-                        Text(
-                            text = conversation.lastTimestamp.ifBlank { "Today" },
-                            fontSize = 11.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppColors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
             itemsIndexed(visibleMessages, key = { _, msg -> msg.id }) { index, msg ->
                 val prevMsg = visibleMessages.getOrNull(index - 1)
                 val nextMsg = visibleMessages.getOrNull(index + 1)
@@ -736,7 +734,7 @@ fun ChatWindow(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = ChatTimestampFormatter.format(msg.timestamp),
+                                    text = ChatTimestampFormatter.formatMessageAge(msg.createdAt.ifBlank { msg.timestamp }, currentTimeMs),
                                     fontSize = 11.sp,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Normal,
@@ -843,7 +841,7 @@ fun ChatWindow(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 Text(
-                                                    text = ChatTimestampFormatter.format(msg.timestamp),
+                                                    text = ChatTimestampFormatter.formatMessageAge(msg.createdAt.ifBlank { msg.timestamp }, currentTimeMs),
                                                     fontSize = 10.sp,
                                                     fontFamily = InterFontFamily,
                                                     fontWeight = FontWeight.Medium,
@@ -1221,7 +1219,7 @@ fun ChatWindow(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Text(
-                                                text = ChatTimestampFormatter.format(msg.timestamp),
+                                                text = ChatTimestampFormatter.formatMessageAge(msg.createdAt.ifBlank { msg.timestamp }, currentTimeMs),
                                                 fontSize = 11.sp,
                                                 fontFamily = InterFontFamily,
                                                 fontWeight = FontWeight.Normal,
@@ -1996,21 +1994,16 @@ fun ChatWindow(
 }
 
 /**
- * DeliveryTicksView - Renders single, double grey, or double blue seen checkmarks
+ * DeliveryTicksView - Shows a single checkmark when sent/unseen, and adds the second checkmark once the receiver has seen it.
  */
 @Composable
 fun DeliveryTicksView(isSeen: Boolean, isDelivered: Boolean, onBlueBubble: Boolean = true) {
-    val mutedTint = if (onBlueBubble) Color.White.copy(alpha = 0.7f) else AppColors.textSecondary
+    val mutedTint = if (onBlueBubble) Color.White.copy(alpha = 0.75f) else AppColors.textSecondary
     val seenTint = if (onBlueBubble) Color(0xFF93C5FD) else AppColors.primaryBlue
     if (isSeen) {
         Row(horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Check, contentDescription = "Seen", tint = seenTint, modifier = Modifier.size(13.dp))
             Icon(Icons.Default.Check, contentDescription = null, tint = seenTint, modifier = Modifier.size(13.dp))
-        }
-    } else if (isDelivered) {
-        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Check, contentDescription = "Delivered", tint = mutedTint, modifier = Modifier.size(13.dp))
-            Icon(Icons.Default.Check, contentDescription = null, tint = mutedTint, modifier = Modifier.size(13.dp))
         }
     } else {
         Icon(Icons.Default.Check, contentDescription = "Sent", tint = mutedTint, modifier = Modifier.size(13.dp))

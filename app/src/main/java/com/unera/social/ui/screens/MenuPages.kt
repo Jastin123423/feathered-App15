@@ -339,37 +339,69 @@ fun SuggestedProfilesPage(
 // 2. BIRTHDAYS PAGE
 // Matches web BirthdaysPage in MenuPages.tsx
 // ============================================================
+private fun parseBirthMonthDay(dateStr: String?): Pair<Int, Int>? {
+    if (dateStr.isNullOrBlank()) return null
+    val cleaned = dateStr.trim().substringBefore("T").substringBefore(" ")
+    val parts = cleaned.split("-", "/")
+    return when {
+        parts.size >= 3 -> {
+            val m = parts[1].toIntOrNull()
+            val d = parts[2].toIntOrNull()
+            if (m != null && d != null && m in 1..12 && d in 1..31) m to d else null
+        }
+        parts.size == 2 -> {
+            val m = parts[0].toIntOrNull()
+            val d = parts[1].toIntOrNull()
+            if (m != null && d != null && m in 1..12 && d in 1..31) m to d else null
+        }
+        else -> null
+    }
+}
+
 @Composable
 fun BirthdaysPage(
     currentUser: User,
     users: List<User>,
-    onMessage: (Long) -> Unit,
+    isLoading: Boolean = false,
+    onLoadBirthdays: (() -> Unit)? = null,
+    onMessage: (User, Boolean) -> Unit,
     onProfileClick: (Long) -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val cal = Calendar.getInstance()
-    val currentMonth = cal.get(Calendar.MONTH) + 1 // 1-12
-    val currentDay = cal.get(Calendar.DAY_OF_MONTH) // 1-31
-
-    val isBirthdayToday: (String?) -> Boolean = { dateStr ->
-        if (dateStr.isNullOrBlank()) false
-        else {
-            val parts = dateStr.trim().split("-")
-            if (parts.size >= 3) {
-                val m = parts[1].toIntOrNull()
-                val d = parts[2].toIntOrNull()
-                m == currentMonth && d == currentDay
-            } else false
-        }
+    LaunchedEffect(currentUser.id) {
+        onLoadBirthdays?.invoke()
     }
 
-    val todayStars = remember(users, currentUser) {
-        users.filter { it.id != currentUser.id && isBirthdayToday(it.birthDate) }
+    val todayCal = remember { Calendar.getInstance() }
+    val todayMonth = todayCal.get(Calendar.MONTH) + 1 // 1-12
+    val todayDay = todayCal.get(Calendar.DAY_OF_MONTH) // 1-31
+
+    val tomorrowCal = remember {
+        (Calendar.getInstance()).apply { add(Calendar.DAY_OF_YEAR, 1) }
+    }
+    val tomorrowMonth = tomorrowCal.get(Calendar.MONTH) + 1 // 1-12
+    val tomorrowDay = tomorrowCal.get(Calendar.DAY_OF_MONTH) // 1-31
+    val tomorrowLabel = remember {
+        val monthNames = arrayOf(
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+        )
+        val mName = monthNames.getOrElse(tomorrowMonth - 1) { "" }
+        "Tomorrow • $mName $tomorrowDay"
     }
 
-    val upcomingBirthdays = remember(users, currentUser, todayStars) {
-        users.filter { it.id != currentUser.id && it !in todayStars && !it.birthDate.isNullOrBlank() }
+    val todayStars = remember(users, currentUser.id, todayMonth, todayDay) {
+        users.filter { u ->
+            u.id != currentUser.id && parseBirthMonthDay(u.birthDate) == (todayMonth to todayDay)
+        }.distinctBy { it.id }
+    }
+
+    // Only followers whose birthday is exactly 1 day away (tomorrow)
+    val upcomingBirthdays = remember(users, currentUser.id, tomorrowMonth, tomorrowDay) {
+        users.filter { u ->
+            u.id != currentUser.id && parseBirthMonthDay(u.birthDate) == (tomorrowMonth to tomorrowDay)
+        }.distinctBy { it.id }
     }
 
     Column(
@@ -389,23 +421,27 @@ fun BirthdaysPage(
                         .fillMaxWidth()
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (onBack != null) {
                         IconButton(
                             onClick = onBack,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(AppColors.headerIconBg)
-                                .testTag("birthdays_back_btn")
+                            modifier = Modifier.testTag("birthdays_back_btn")
                         ) {
-                            Icon(
-                                imageVector = FeatheredIcons.BackChevron,
-                                contentDescription = "Back",
-                                tint = AppColors.headerIconTint,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(AppColors.headerIconBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = FeatheredIcons.BackChevron,
+                                    contentDescription = "Back",
+                                    tint = AppColors.headerIconTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -439,7 +475,7 @@ fun BirthdaysPage(
                             lineHeight = 30.sp
                         )
                         Text(
-                            text = "Celebrate special moments with your community.",
+                            text = "Celebrate special moments with your followers.",
                             fontSize = 13.sp,
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Normal,
@@ -449,6 +485,27 @@ fun BirthdaysPage(
                 }
                 HorizontalDivider(color = AppColors.headerDivider)
             }
+        }
+
+        if (isLoading && users.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = AppColors.primaryBlue)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Loading followers' birthdays...",
+                        fontSize = 14.sp,
+                        fontFamily = InterFontFamily,
+                        color = AppColors.textSecondary
+                    )
+                }
+            }
+            return@Column
         }
 
         LazyColumn(
@@ -487,7 +544,7 @@ fun BirthdaysPage(
             }
 
             if (todayStars.isNotEmpty()) {
-                items(todayStars, key = { it.id }) { star ->
+                items(todayStars, key = { "today_${it.id}" }) { star ->
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = AppColors.bgCard,
@@ -540,28 +597,32 @@ fun BirthdaysPage(
                                 modifier = Modifier.clickable { onProfileClick(star.id) }
                             )
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.LocationOn,
-                                    contentDescription = null,
-                                    tint = AppColors.textSecondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = star.location,
-                                    fontSize = 13.sp,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    color = AppColors.textSecondary
-                                )
+                            if (star.location.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocationOn,
+                                        contentDescription = null,
+                                        tint = AppColors.textSecondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = star.location,
+                                        fontSize = 13.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal,
+                                        color = AppColors.textSecondary
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(14.dp))
                             }
 
                             Button(
-                                onClick = { onMessage(star.id) },
+                                onClick = { onMessage(star, true) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = AppColors.primaryBlue,
                                     contentColor = Color.White
@@ -569,19 +630,19 @@ fun BirthdaysPage(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("wish_birthday_${star.id}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Cake,
-                                    contentDescription = null,
+                                    imageVector = Icons.Default.ChatBubble,
+                                    contentDescription = "Send birthday message",
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Wish Him/Her 🎉",
+                                    text = "Send Birthday Wish 🎉",
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp
                                 )
                             }
@@ -618,7 +679,7 @@ fun BirthdaysPage(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Check back tomorrow or see upcoming birthdays below.",
+                                text = "None of your followers have a birthday today. Check followers celebrating tomorrow below.",
                                 fontSize = 13.sp,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Normal,
@@ -630,20 +691,38 @@ fun BirthdaysPage(
                 }
             }
 
-            // Section 2: Upcoming Birthdays
-            if (upcomingBirthdays.isNotEmpty()) {
-                item {
+            // Section 2: Upcoming Birthdays (Strictly followers whose birthday is 1 day away / tomorrow)
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
                     Text(
                         text = "Upcoming Birthdays",
                         fontSize = 18.sp,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
-                        color = AppColors.textPrimary,
-                        modifier = Modifier.padding(top = 8.dp)
+                        color = AppColors.textPrimary
                     )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AppColors.bgBlueTint
+                    ) {
+                        Text(
+                            text = "TOMORROW",
+                            fontSize = 10.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = AppColors.primaryBlue,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
                 }
+            }
 
-                items(upcomingBirthdays, key = { it.id }) { u ->
+            if (upcomingBirthdays.isNotEmpty()) {
+                items(upcomingBirthdays, key = { "upcoming_${it.id}" }) { u ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = AppColors.bgCard,
@@ -653,7 +732,7 @@ fun BirthdaysPage(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(12.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -683,7 +762,7 @@ fun BirthdaysPage(
                                         color = AppColors.textPrimary
                                     )
                                     Text(
-                                        text = u.birthDate ?: "",
+                                        text = tomorrowLabel,
                                         fontSize = 12.sp,
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Normal,
@@ -693,19 +772,57 @@ fun BirthdaysPage(
                             }
 
                             IconButton(
-                                onClick = { onMessage(u.id) },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(AppColors.bgBlueTint)
+                                onClick = { onMessage(u, false) },
+                                modifier = Modifier.testTag("upcoming_birthday_message_${u.id}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ChatBubble,
-                                    contentDescription = "Message",
-                                    tint = AppColors.primaryBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(AppColors.bgBlueTint),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ChatBubble,
+                                        contentDescription = "Send birthday wish to ${u.name}",
+                                        tint = AppColors.primaryBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = AppColors.bgCard,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = "No Upcoming Birthdays Tomorrow",
+                                fontSize = 15.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppColors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Followers celebrating their birthday tomorrow will appear here.",
+                                fontSize = 13.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                color = AppColors.textSecondary,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }

@@ -338,6 +338,7 @@ fun FeedScreen(
     onOpenCreatePost: () -> Unit,
     onPhotoClick: () -> Unit = onOpenCreatePost,
     onVideoClick: () -> Unit = onOpenCreatePost,
+    onCreateEventClick: () -> Unit = onOpenCreatePost,
     onStoryClick: (Story) -> Unit,
     onLikePost: (Long) -> Unit,
     onCommentPost: (Post) -> Unit,
@@ -631,10 +632,18 @@ fun FeedScreen(
 
             // 2. Create Post Bar (Web Style)
             item(key = "create_post_card") {
+                val feedContext = LocalContext.current
                 CreatePostSection(
                     currentUser = currentUser,
                     onClick = {
                         if (isGuest) onRequestAuth() else onOpenCreatePost()
+                    },
+                    onLiveClick = {
+                        android.widget.Toast.makeText(
+                            feedContext,
+                            "Live video is coming soon!",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     },
                     onPhotoClick = {
                         if (isGuest) onRequestAuth() else onPhotoClick()
@@ -643,7 +652,7 @@ fun FeedScreen(
                         if (isGuest) onRequestAuth() else onVideoClick()
                     },
                     onEventClick = {
-                        if (isGuest) onRequestAuth() else onOpenCreatePost()
+                        if (isGuest) onRequestAuth() else onCreateEventClick()
                     }
                 )
                 // 8dp gap
@@ -1176,6 +1185,7 @@ fun FeedScreen(
 fun CreatePostSection(
     currentUser: User,
     onClick: () -> Unit,
+    onLiveClick: () -> Unit,
     onPhotoClick: () -> Unit,
     onVideoClick: () -> Unit,
     onEventClick: () -> Unit
@@ -1236,7 +1246,7 @@ fun CreatePostSection(
                     imageVector = Icons.Default.Image,
                     contentDescription = "Photo",
                     tint = Color(0xFF10B981),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
         }
@@ -1255,11 +1265,12 @@ fun CreatePostSection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
-                    .scrollSafeClickable(onClick = onClick)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .scrollSafeClickable(onClick = onLiveClick)
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                    .testTag("create_post_live_btn"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1272,11 +1283,12 @@ fun CreatePostSection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
                     .scrollSafeClickable(onClick = onPhotoClick)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                    .testTag("create_post_photo_btn"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1289,11 +1301,12 @@ fun CreatePostSection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
                     .scrollSafeClickable(onClick = onVideoClick)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                    .testTag("create_post_video_btn"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1306,11 +1319,12 @@ fun CreatePostSection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppColors.bgCardElevated)
                     .scrollSafeClickable(onClick = onEventClick)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                    .testTag("create_post_event_btn"),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {

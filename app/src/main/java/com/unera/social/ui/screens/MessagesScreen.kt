@@ -23,23 +23,28 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.unera.social.data.ChatTimestampFormatter
+import com.unera.social.data.UserApiService
 import com.unera.social.model.ChatAttachment
 import com.unera.social.model.ChatMessage
 import com.unera.social.model.Conversation
 import com.unera.social.model.Product
 import com.unera.social.model.User
+import kotlinx.coroutines.delay
 import com.unera.social.ui.components.ChatMessageUtils
 import com.unera.social.ui.components.ChatWindow
 import com.unera.social.ui.components.FeatheredAvatar
@@ -63,6 +68,7 @@ import com.unera.social.ui.theme.*
 fun MessagesScreen(
     conversations: List<Conversation>,
     followingUsers: List<User> = emptyList(),
+    allUsers: List<User> = emptyList(),
     activeConversationId: String?,
     currentUser: User,
     isConversationsLoading: Boolean = false,
@@ -87,7 +93,7 @@ fun MessagesScreen(
     onDownloadAttachment: ((ChatAttachment) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var showNewChatDialog by remember { mutableStateOf(false) }
+    var showNewChatPage by remember { mutableStateOf(false) }
 
     // If an active conversation is open, render ChatWindow
     if (activeConversationId != null) {
@@ -153,6 +159,26 @@ fun MessagesScreen(
                 modifier = modifier
             )
         }
+        return
+    }
+
+    // If New Message page is open, render full-screen NewChatPage (not a floating dialog)
+    if (showNewChatPage) {
+        val seedUsers = remember(followingUsers, conversations, allUsers, currentUser.id) {
+            (followingUsers + conversations.map { it.participant } + allUsers)
+                .filter { it.id > 0L && it.id != currentUser.id }
+                .distinctBy { it.id }
+        }
+        NewChatPage(
+            initialUsers = seedUsers,
+            currentUserId = currentUser.id,
+            onSelectUser = { user ->
+                showNewChatPage = false
+                onStartNewChat?.invoke(user) ?: onOpenConversation("conv_${user.id}")
+            },
+            onBack = { showNewChatPage = false },
+            modifier = modifier
+        )
         return
     }
 
@@ -263,7 +289,7 @@ fun MessagesScreen(
 
                     // Compose / New Chat button
                     IconButton(
-                        onClick = { showNewChatDialog = true },
+                        onClick = { showNewChatPage = true },
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
@@ -414,7 +440,7 @@ fun MessagesScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
-                        onClick = { showNewChatDialog = true },
+                        onClick = { showNewChatPage = true },
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (AppColors.isLight) AppColors.primaryBlue else Carrot500,
@@ -459,20 +485,6 @@ fun MessagesScreen(
                 }
             }
         }
-    }
-
-    // ==========================================
-    // 5. NEW CHAT / USER PICKER MODAL
-    // ==========================================
-    if (showNewChatDialog) {
-        NewChatPickerModal(
-            followingUsers = followingUsers,
-            onSelectUser = { user ->
-                showNewChatDialog = false
-                onStartNewChat?.invoke(user) ?: onOpenConversation("conv_${user.id}")
-            },
-            onDismiss = { showNewChatDialog = false }
-        )
     }
 }
 
@@ -709,158 +721,507 @@ fun ConversationItem(
 }
 
 /**
- * New Chat Picker Modal
+ * Full-screen New Message page opened from the pen icon on the Chat List.
+ * Displays 5 users initially and loads 5 more via infinite scroll, with instant local + live user search.
  */
 @Composable
-fun NewChatPickerModal(
-    followingUsers: List<User>,
+fun NewChatPage(
+    initialUsers: List<User>,
+    currentUserId: Long,
     onSelectUser: (User) -> Unit,
-    onDismiss: () -> Unit
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    BackHandler(onBack = onBack)
+
+    val pageBg = if (AppColors.isLight) AppColors.bgSurface else Color(0xFF0F172A)
+    val accentColor = if (AppColors.isLight) AppColors.primaryBlue else Carrot500
+
     var searchQuery by remember { mutableStateOf("") }
-    val filteredUsers = remember(followingUsers, searchQuery) {
-        if (searchQuery.isBlank()) followingUsers else {
-            followingUsers.filter {
-                it.name.contains(searchQuery, ignoreCase = true) ||
-                it.username.contains(searchQuery, ignoreCase = true)
+    var directoryUsers by remember { mutableStateOf<List<User>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<User>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+    var isLoadingDirectory by remember { mutableStateOf(false) }
+
+    // Fetch broader user directory once on entry so pagination & discovery always have real users
+    LaunchedEffect(currentUserId) {
+        isLoadingDirectory = true
+        try {
+            val fetched = UserApiService.searchUsers("", limit = 60)
+                .filter { it.id > 0L && it.id != currentUserId }
+            directoryUsers = fetched
+        } catch (_: Exception) {
+            // keep local seed users
+        } finally {
+            isLoadingDirectory = false
+        }
+    }
+
+    // Live debounced backend search when user types
+    LaunchedEffect(searchQuery, currentUserId) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            searchResults = emptyList()
+            isSearching = false
+            return@LaunchedEffect
+        }
+        isSearching = true
+        delay(220)
+        try {
+            val remote = UserApiService.searchUsers(q, limit = 40)
+                .filter { it.id > 0L && it.id != currentUserId }
+            searchResults = remote
+        } catch (_: Exception) {
+            searchResults = emptyList()
+        } finally {
+            isSearching = false
+        }
+    }
+
+    val combinedPool = remember(initialUsers, directoryUsers, currentUserId) {
+        (initialUsers + directoryUsers)
+            .filter { it.id > 0L && it.id != currentUserId }
+            .distinctBy { it.id }
+    }
+
+    val filteredUsers = remember(combinedPool, searchResults, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            combinedPool
+        } else {
+            val localMatches = combinedPool.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.username.contains(q, ignoreCase = true)
+            }
+            (localMatches + searchResults).distinctBy { it.id }
+        }
+    }
+
+    // Pagination: show 5 names initially, then load 5 more via infinite scroll
+    var visibleCount by remember(searchQuery) { mutableIntStateOf(5) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var userHasScrolled by remember(searchQuery) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    val displayedUsers = remember(filteredUsers, visibleCount) {
+        filteredUsers.take(visibleCount)
+    }
+    val hasMoreUsers = visibleCount < filteredUsers.size
+
+    fun triggerLoadNextFive() {
+        if (!isLoadingMore && visibleCount < filteredUsers.size) {
+            isLoadingMore = true
+        }
+    }
+
+    LaunchedEffect(isLoadingMore, filteredUsers.size) {
+        if (isLoadingMore) {
+            delay(220)
+            visibleCount = (visibleCount + 5).coerceAtMost(filteredUsers.size)
+            isLoadingMore = false
+        }
+    }
+
+    // Track actual scroll interaction so initial 5 items don't auto-expand before scrolling
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) userHasScrolled = true
+        }
+    }
+
+    val shouldLoadMoreByScroll by remember(displayedUsers.size, hasMoreUsers, userHasScrolled) {
+        derivedStateOf {
+            if (!hasMoreUsers || !userHasScrolled) return@derivedStateOf false
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= (displayedUsers.size - 1).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(shouldLoadMoreByScroll) {
+        if (shouldLoadMoreByScroll) {
+            triggerLoadNextFive()
+        }
+    }
+
+    // Also detect downward scroll gesture at bottom when 5 items fit within tall viewports
+    val bottomPullNestedScroll = remember(hasMoreUsers, isLoadingMore) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < -12f && hasMoreUsers && !isLoadingMore) {
+                    userHasScrolled = true
+                    triggerLoadNextFive()
+                }
+                return Offset.Zero
             }
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(pageBg)
+            .testTag("new_chat_page")
+    ) {
+        // 1. Full-bleed professional Top Bar
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = if (AppColors.isLight) AppColors.bgCard else Color(0xFF1E293B),
-            border = BorderStroke(1.dp, AppColors.borderStrong),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 500.dp)
+            color = if (AppColors.isLight) AppColors.headerBg else Color(0xFF0F172A),
+            shadowElevation = if (AppColors.isLight) 2.dp else 0.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("new_chat_back_btn")
                 ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = if (AppColors.isLight) AppColors.headerText else Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "New Message",
-                        fontSize = 18.sp,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = InterFontFamily,
+                        color = if (AppColors.isLight) AppColors.headerText else Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (filteredUsers.isNotEmpty()) {
+                            "Choose a person to start chatting"
+                        } else {
+                            "Find friends and creators"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontFamily = InterFontFamily,
+                        color = if (AppColors.isLight) Color.White.copy(alpha = 0.82f) else Color(0xFF94A3B8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // 2. Search Bar
+        Surface(
+            color = pageBg,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                textStyle = LocalTextStyle.current.copy(
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 14.sp,
+                    color = AppColors.textPrimary
+                ),
+                placeholder = {
+                    Text(
+                        text = "Search people by name or username…",
+                        color = AppColors.textMuted,
+                        fontSize = 13.5.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = AppColors.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (isSearching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                    } else if (searchQuery.isNotBlank()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.testTag("new_chat_clear_search_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                tint = AppColors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = AppColors.bgInput,
+                    unfocusedContainerColor = AppColors.bgInput,
+                    focusedBorderColor = accentColor,
+                    unfocusedBorderColor = AppColors.border,
+                    focusedTextColor = AppColors.textPrimary,
+                    unfocusedTextColor = AppColors.textPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("new_chat_search_input")
+            )
+        }
+
+        // Section Label
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (searchQuery.isBlank()) "SUGGESTED PEOPLE" else "SEARCH RESULTS",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = InterFontFamily,
+                letterSpacing = 0.6.sp,
+                color = AppColors.textSecondary
+            )
+            if (filteredUsers.isNotEmpty()) {
+                Text(
+                    text = "Showing ${displayedUsers.size} of ${filteredUsers.size}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = InterFontFamily,
+                    color = AppColors.textMuted
+                )
+            }
+        }
+
+        HorizontalDivider(
+            thickness = 0.5.dp,
+            color = AppColors.border,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+
+        // 3. Paginated 5-by-5 User List with Infinite Scroll
+        if (displayedUsers.isEmpty() && (isSearching || isLoadingDirectory)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(28.dp),
+                    color = accentColor,
+                    strokeWidth = 2.5.dp
+                )
+            }
+        } else if (displayedUsers.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(AppColors.bgChip),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonSearch,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = if (searchQuery.isNotBlank()) "No people found for \"$searchQuery\"" else "No users available yet",
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = InterFontFamily,
                         color = AppColors.textPrimary
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = AppColors.textSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    textStyle = LocalTextStyle.current.copy(
-                        fontFamily = InterFontFamily,
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Try searching with a different name or username.",
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Normal,
-                        color = AppColors.textPrimary
-                    ),
-                    placeholder = { Text("Search friends…", color = AppColors.textMuted, fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
-                    leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null, tint = AppColors.textMuted, modifier = Modifier.size(18.dp))
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = AppColors.bgInput,
-                        unfocusedContainerColor = AppColors.bgInput,
-                        focusedBorderColor = if (AppColors.isLight) AppColors.primaryBlue else Carrot500,
-                        unfocusedBorderColor = AppColors.borderStrong,
-                        focusedTextColor = AppColors.textPrimary,
-                        unfocusedTextColor = AppColors.textPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                if (filteredUsers.isEmpty()) {
-                    Box(
+                        fontFamily = InterFontFamily,
+                        color = AppColors.textSecondary
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(bottomPullNestedScroll)
+                    .testTag("new_chat_users_list"),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                items(displayedUsers, key = { "new_chat_user_${it.id}" }) { user ->
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
+                            .defaultMinSize(minHeight = 72.dp)
+                            .clickable { onSelectUser(user) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("new_chat_user_${user.id}"),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "No friends found",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Normal,
-                            fontFamily = InterFontFamily,
-                            color = AppColors.textSecondary
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredUsers, key = { "picker_${it.id}" }) { user ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectUser(user) }
-                                    .padding(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(modifier = Modifier.size(42.dp)) {
-                                    FeatheredAvatar(
-                                        name = user.name,
-                                        username = user.username,
-                                        imageUrl = user.profileImageUrl,
-                                        size = 40.dp,
-                                        fontSize = 15.sp
-                                    )
-                                    if (user.isOnline) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF10B981))
-                                                .border(1.5.dp, if (AppColors.isLight) AppColors.bgCard else Color(0xFF1E293B), CircleShape)
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = user.name,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        fontFamily = InterFontFamily,
-                                        color = AppColors.textPrimary
-                                    )
-                                    Text(
-                                        text = user.username,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        fontFamily = InterFontFamily,
-                                        color = AppColors.textSecondary
-                                    )
-                                }
-
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Message",
-                                    tint = if (AppColors.isLight) AppColors.primaryBlue else Carrot500,
-                                    modifier = Modifier.size(16.dp)
+                        Box(modifier = Modifier.size(48.dp)) {
+                            FeatheredAvatar(
+                                name = user.name,
+                                username = user.username,
+                                imageUrl = user.profileImageUrl,
+                                size = 48.dp,
+                                borderColor = if (user.isOnline) Color(0xFF10B981) else AppColors.avatarBorder,
+                                borderWidth = if (user.isOnline) 1.5.dp else 1.dp,
+                                fontSize = 16.sp
+                            )
+                            if (user.isOnline) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(13.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF10B981))
+                                        .border(2.dp, pageBg, CircleShape)
                                 )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(12.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = user.name,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.5.sp,
+                                    fontFamily = InterFontFamily,
+                                    color = AppColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (user.isVerified) {
+                                    VerifiedBadge(size = 15.dp)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = user.username,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    fontFamily = InterFontFamily,
+                                    color = AppColors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (user.isOnline) {
+                                    Text(
+                                        text = "• Active now",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFamily = InterFontFamily,
+                                        color = Color(0xFF10B981),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(accentColor.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Message ${user.name}",
+                                tint = accentColor,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = AppColors.border.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(start = 76.dp, end = 16.dp)
+                    )
+                }
+
+                if (hasMoreUsers || isLoadingMore) {
+                    item(key = "new_chat_load_more_footer") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    color = accentColor,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                TextButton(
+                                    onClick = {
+                                        userHasScrolled = true
+                                        triggerLoadNextFive()
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("new_chat_load_more_btn")
+                                ) {
+                                    Text(
+                                        text = "Show more people",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = InterFontFamily,
+                                        color = accentColor
+                                    )
+                                }
                             }
                         }
                     }

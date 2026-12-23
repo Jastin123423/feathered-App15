@@ -2,6 +2,9 @@ package com.unera.social.data
 
 import com.unera.social.model.User
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -280,25 +283,54 @@ object UserApiService {
                 if (responseText.startsWith("{")) {
                     val root = JSONObject(responseText)
                     val followersList = mutableListOf<Long>()
+                    val followerUsers = mutableListOf<User>()
                     val followingList = mutableListOf<Long>()
 
                     val followersArr = root.optJSONArray("followers")
                     if (followersArr != null) {
                         for (i in 0 until followersArr.length()) {
-                            followersList.add(followersArr.optLong(i))
+                            val obj = followersArr.optJSONObject(i)
+                            if (obj != null) {
+                                val parsed = parseUserJson(obj)
+                                if (parsed != null && parsed.id > 0L && parsed.id != userId) {
+                                    followersList.add(parsed.id)
+                                    followerUsers.add(parsed)
+                                } else {
+                                    val objId = obj.optLong("follower_id", obj.optLong("user_id", obj.optLong("id", 0L)))
+                                    if (objId > 0L && objId != userId) followersList.add(objId)
+                                }
+                            } else {
+                                val rawId = followersArr.optLong(i, 0L).takeIf { it > 0L }
+                                    ?: followersArr.optString(i, "").trim().toLongOrNull()
+                                    ?: 0L
+                                if (rawId > 0L && rawId != userId) {
+                                    followersList.add(rawId)
+                                }
+                            }
                         }
                     }
                     val followingArr = root.optJSONArray("following")
                     if (followingArr != null) {
                         for (i in 0 until followingArr.length()) {
-                            followingList.add(followingArr.optLong(i))
+                            val obj = followingArr.optJSONObject(i)
+                            val rawId = if (obj != null) {
+                                obj.optLong("following_id", obj.optLong("user_id", obj.optLong("id", 0L)))
+                            } else {
+                                followingArr.optLong(i, 0L).takeIf { it > 0L }
+                                    ?: followingArr.optString(i, "").trim().toLongOrNull()
+                                    ?: 0L
+                            }
+                            if (rawId > 0L && rawId != userId) {
+                                followingList.add(rawId)
+                            }
                         }
                     }
                     conn.disconnect()
                     return@withContext FollowDataResult(
                         userId = root.optLong("userId", userId),
-                        followers = followersList,
-                        following = followingList
+                        followers = followersList.distinct(),
+                        following = followingList.distinct(),
+                        followerUsers = followerUsers.distinctBy { it.id }
                     )
                 }
             }
@@ -307,6 +339,29 @@ object UserApiService {
             e.printStackTrace()
         }
         null
+    }
+
+    /**
+     * Batch-fetches user profiles by ID in bounded parallel chunks (5 at a time)
+     * preserving the requested ID order.
+     */
+    suspend fun fetchUsersByIds(ids: List<Long>, token: String? = null): List<User> = withContext(Dispatchers.IO) {
+        val cleanIds = ids.filter { it > 0L }.distinct()
+        if (cleanIds.isEmpty()) return@withContext emptyList()
+        val resolved = LinkedHashMap<Long, User>()
+        for (chunk in cleanIds.chunked(5)) {
+            val batch = coroutineScope {
+                chunk.map { id ->
+                    async { id to fetchUserById(id, token) }
+                }.awaitAll()
+            }
+            for ((id, user) in batch) {
+                if (user != null) {
+                    resolved[id] = user
+                }
+            }
+        }
+        cleanIds.mapNotNull { resolved[it] }
     }
 
     /**
@@ -695,5 +750,6 @@ object UserApiService {
 data class FollowDataResult(
     val userId: Long,
     val followers: List<Long>,
-    val following: List<Long>
+    val following: List<Long>,
+    val followerUsers: List<User> = emptyList()
 )

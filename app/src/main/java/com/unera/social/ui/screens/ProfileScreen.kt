@@ -59,6 +59,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 
 /**
  * 1:1 Parity with Web UserProfile.tsx
@@ -82,6 +84,14 @@ fun ProfileScreen(
     user: User,
     currentUser: User,
     allUsers: List<User> = emptyList(),
+    profileFollowers: List<User> = emptyList(),
+    profileFollowersTotalCount: Int = user.followersCount,
+    isFollowersLoading: Boolean = false,
+    isLoadingMoreFollowers: Boolean = false,
+    followingIds: Set<Long> = emptySet(),
+    onLoadProfileFollowers: ((Long) -> Unit)? = null,
+    onLoadMoreProfileFollowers: ((Long) -> Unit)? = null,
+    onSearchProfileFollowers: ((Long) -> Unit)? = null,
     allPosts: List<Post> = emptyList(),
     allReels: List<Reel> = emptyList(),
     allStories: List<Story> = emptyList(),
@@ -270,6 +280,53 @@ fun ProfileScreen(
         return
     }
 
+    var followerSearchQuery by remember(user.id) { mutableStateOf("") }
+    var visibleFollowerCount by remember(user.id, followerSearchQuery) { mutableIntStateOf(5) }
+    var followersUserScrolled by remember(user.id, followerSearchQuery) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedTab, user.id) {
+        if (selectedTab == "Followers") {
+            onLoadProfileFollowers?.invoke(user.id)
+        }
+    }
+
+    LaunchedEffect(selectedTab, followerSearchQuery, user.id) {
+        if (selectedTab == "Followers" && followerSearchQuery.isNotBlank()) {
+            kotlinx.coroutines.delay(180)
+            onSearchProfileFollowers?.invoke(user.id)
+        }
+    }
+
+    val exactProfileFollowers = remember(profileFollowers, user.id) {
+        profileFollowers.filter { it.id > 0L && it.id != user.id }.distinctBy { it.id }
+    }
+    val filteredProfileFollowers = remember(exactProfileFollowers, followerSearchQuery) {
+        val q = followerSearchQuery.trim()
+        if (q.isBlank()) {
+            exactProfileFollowers
+        } else {
+            exactProfileFollowers.filter { f ->
+                f.name.contains(q, ignoreCase = true) ||
+                    f.username.contains(q, ignoreCase = true) ||
+                    f.location.contains(q, ignoreCase = true)
+            }
+        }
+    }
+    val displayedFollowers = remember(filteredProfileFollowers, visibleFollowerCount) {
+        filteredProfileFollowers.take(visibleFollowerCount)
+    }
+    val totalKnownFollowersCount = remember(profileFollowersTotalCount, exactProfileFollowers.size) {
+        maxOf(profileFollowersTotalCount, exactProfileFollowers.size)
+    }
+    val hasMoreFollowers = remember(
+        visibleFollowerCount,
+        filteredProfileFollowers.size,
+        exactProfileFollowers.size,
+        totalKnownFollowersCount
+    ) {
+        visibleFollowerCount < filteredProfileFollowers.size || exactProfileFollowers.size < totalKnownFollowersCount
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -277,6 +334,46 @@ fun ProfileScreen(
             .testTag("profile_screen")
     ) {
         val profileListState = rememberLazyListState()
+
+        LaunchedEffect(profileListState, selectedTab) {
+            if (selectedTab != "Followers") return@LaunchedEffect
+            snapshotFlow { profileListState.isScrollInProgress }.collect { scrolling ->
+                if (scrolling) followersUserScrolled = true
+            }
+        }
+
+        LaunchedEffect(
+            profileListState,
+            selectedTab,
+            displayedFollowers.size,
+            filteredProfileFollowers.size,
+            exactProfileFollowers.size,
+            hasMoreFollowers,
+            isFollowersLoading,
+            isLoadingMoreFollowers,
+            followersUserScrolled,
+            user.id
+        ) {
+            if (selectedTab != "Followers" || !hasMoreFollowers || isFollowersLoading || isLoadingMoreFollowers || !followersUserScrolled) {
+                return@LaunchedEffect
+            }
+            snapshotFlow {
+                val layoutInfo = profileListState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                totalItems > 0 && lastVisibleIndex >= totalItems - 2
+            }
+                .distinctUntilChanged()
+                .filter { it }
+                .collect {
+                    val nextTarget = visibleFollowerCount + 5
+                    visibleFollowerCount = nextTarget
+                    if (nextTarget > exactProfileFollowers.size && exactProfileFollowers.size < totalKnownFollowersCount) {
+                        onLoadMoreProfileFollowers?.invoke(user.id)
+                    }
+                }
+        }
+
         ProvideScrollGestureGuard(profileListState) {
         LazyColumn(
             state = profileListState,
@@ -762,20 +859,28 @@ fun ProfileScreen(
                         modifier = Modifier.padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${user.followersCount}",
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = InterFontFamily,
-                            color = AppColors.textPrimary,
-                            fontSize = 15.sp
-                        )
-                        Text(
-                            text = " followers",
-                            color = AppColors.textSecondary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Normal,
-                            fontFamily = InterFontFamily
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { selectedTab = "Followers" }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "$totalKnownFollowersCount",
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = InterFontFamily,
+                                color = AppColors.textPrimary,
+                                fontSize = 15.sp
+                            )
+                            Text(
+                                text = " followers",
+                                color = AppColors.textSecondary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                fontFamily = InterFontFamily
+                            )
+                        }
                         Text(
                             text = "  ·  ",
                             color = AppColors.textMuted,
@@ -1477,12 +1582,187 @@ fun ProfileScreen(
                 }
 
                 "Followers" -> {
-                    item {
-                        FollowersProfileTab(
-                            user = user,
-                            allUsers = allUsers,
-                            onProfileClick = onProfileClick
-                        )
+                    item(key = "profile_followers_search_header_${user.id}") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AppColors.bgSurface)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = followerSearchQuery,
+                                onValueChange = { followerSearchQuery = it },
+                                textStyle = LocalTextStyle.current.copy(
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 14.sp,
+                                    color = AppColors.textPrimary
+                                ),
+                                placeholder = {
+                                    Text(
+                                        text = "Search followers…",
+                                        color = AppColors.textMuted,
+                                        fontSize = 13.5.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = AppColors.textMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (followerSearchQuery.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { followerSearchQuery = "" },
+                                            modifier = Modifier.testTag("profile_followers_clear_search_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Clear search",
+                                                tint = AppColors.textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = AppColors.bgInput,
+                                    unfocusedContainerColor = AppColors.bgInput,
+                                    focusedBorderColor = AppColors.primaryBlue,
+                                    unfocusedBorderColor = AppColors.border,
+                                    focusedTextColor = AppColors.textPrimary,
+                                    unfocusedTextColor = AppColors.textPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_followers_search_input")
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                text = if (followerSearchQuery.isBlank()) {
+                                    "Followers ($totalKnownFollowersCount)"
+                                } else {
+                                    "Followers (${filteredProfileFollowers.size})"
+                                },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = InterFontFamily,
+                                color = AppColors.textPrimary
+                            )
+                        }
+                    }
+
+                    when {
+                        isFollowersLoading && exactProfileFollowers.isEmpty() -> {
+                            item(key = "profile_followers_loading_${user.id}") {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(AppColors.bgSurface)
+                                        .padding(vertical = 40.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = AppColors.primaryBlue,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        displayedFollowers.isEmpty() -> {
+                            item(key = "profile_followers_empty_${user.id}") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(AppColors.bgSurface)
+                                ) {
+                                    EmptyStateView(
+                                        icon = Icons.Filled.PeopleOutline,
+                                        title = if (followerSearchQuery.isNotBlank()) {
+                                            "No followers found"
+                                        } else {
+                                            "No followers yet"
+                                        },
+                                        subtitle = if (followerSearchQuery.isNotBlank()) {
+                                            "No followers match \"$followerSearchQuery\"."
+                                        } else {
+                                            "${user.name} doesn't have any followers yet."
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            items(
+                                items = displayedFollowers,
+                                key = { follower -> "profile_follower_${user.id}_${follower.id}" }
+                            ) { follower ->
+                                val isFollowerFollowed = follower.isFollowing || (follower.id in followingIds)
+                                DiscoverStyleFollowerRow(
+                                    follower = follower,
+                                    currentUserId = currentUser.id,
+                                    isFollowed = isFollowerFollowed,
+                                    onProfileClick = { onProfileClick(follower) },
+                                    onFollowClick = {
+                                        if (isGuest) onRequestAuth() else onFollowUser(follower.id)
+                                    }
+                                )
+                            }
+
+                            if (isLoadingMoreFollowers || hasMoreFollowers) {
+                                item(key = "profile_followers_load_more_${user.id}") {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(AppColors.bgSurface)
+                                            .padding(vertical = 16.dp)
+                                    ) {
+                                        if (isLoadingMoreFollowers) {
+                                            CircularProgressIndicator(
+                                                color = AppColors.primaryBlue,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        } else {
+                                            TextButton(
+                                                onClick = {
+                                                    followersUserScrolled = true
+                                                    val nextTarget = visibleFollowerCount + 5
+                                                    visibleFollowerCount = nextTarget
+                                                    if (nextTarget > exactProfileFollowers.size && exactProfileFollowers.size < totalKnownFollowersCount) {
+                                                        onLoadMoreProfileFollowers?.invoke(user.id)
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("profile_followers_load_more_btn")
+                                            ) {
+                                                Text(
+                                                    text = "Show more followers",
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = InterFontFamily,
+                                                    color = AppColors.primaryBlue
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1833,82 +2113,119 @@ fun AboutProfileTab(
 }
 
 /**
- * Followers tab matching Web followers grid with avatars and profile navigation
+ * Follower row styled identically to the Discover People (SuggestedProfilesPage) user rows:
+ * clean flat full-width row (no card), 56.dp circular avatar, bold name + verified badge,
+ * subtitle, and Follow/Following action button on the right.
  */
 @Composable
-fun FollowersProfileTab(
-    user: User,
-    allUsers: List<User>,
-    onProfileClick: (User) -> Unit
+fun DiscoverStyleFollowerRow(
+    follower: User,
+    currentUserId: Long,
+    isFollowed: Boolean,
+    onProfileClick: () -> Unit,
+    onFollowClick: () -> Unit
 ) {
-    val followersList = remember(allUsers, user.id) {
-        allUsers.filter { it.id != user.id }
+    val subtitle = remember(follower.location, follower.username) {
+        follower.location.takeIf { it.isNotBlank() } ?: follower.username
     }
 
-    Column(
+    Row(
+        verticalAlignment = Alignment.Top,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp)
+            .background(AppColors.bgSurface)
+            .clickable(onClick = onProfileClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+            .testTag("profile_follower_row_${follower.id}")
     ) {
-        Text(
-            text = "Followers (${followersList.size})",
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = InterFontFamily,
-            color = AppColors.textPrimary,
-            modifier = Modifier.padding(bottom = 12.dp)
-        )
-
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+        // Profile image on the left, vertically centered with the row
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 600.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .align(Alignment.CenterVertically)
+                .size(56.dp)
+                .clip(CircleShape)
+                .border(0.75.dp, AppColors.border.copy(alpha = 0.7f), CircleShape)
         ) {
-            items(followersList) { follower ->
-                Surface(
-                    onClick = { onProfileClick(follower) },
-                    color = AppColors.bgCard,
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AsyncImage(
-                            model = follower.profileImageUrl,
-                            contentDescription = follower.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = follower.name,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = InterFontFamily,
-                                color = AppColors.textPrimary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = follower.location,
-                                color = AppColors.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Normal,
-                                fontFamily = InterFontFamily,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+            FeatheredAvatar(
+                imageUrl = follower.profileImageUrl,
+                name = follower.name,
+                size = 56.dp,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // Name in front of avatar, with subtitle directly below name
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .align(Alignment.CenterVertically)
+                .padding(end = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = follower.name,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 19.sp,
+                    lineHeight = 24.sp,
+                    color = AppColors.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (follower.isVerified) {
+                    VerifiedBadge(size = 16.dp)
                 }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Text(
+                text = subtitle,
+                fontSize = 15.sp,
+                lineHeight = 19.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Normal,
+                color = AppColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // Show Follow button only when viewer is not already following this user (never show "Following")
+        if (follower.id != currentUserId && !isFollowed) {
+            Button(
+                onClick = onFollowClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AppColors.primaryBlue,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
+                elevation = ButtonDefaults.buttonElevation(
+                    defaultElevation = 0.dp,
+                    pressedElevation = 0.dp
+                ),
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .minimumInteractiveComponentSize()
+                    .widthIn(min = 114.dp)
+                    .height(44.dp)
+                    .testTag("profile_follower_follow_${follower.id}")
+            ) {
+                Text(
+                    text = "Follow",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }

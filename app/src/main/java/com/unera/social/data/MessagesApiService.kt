@@ -184,7 +184,9 @@ object MessagesApiService {
                         cleanedPreview.equals("Started conversation", ignoreCase = true) ||
                         isOutgoingMissed
                     ) "" else cleanedPreview
-                    val lastTime = c.optString("last_message_at", "Just now")
+                    val lastTime = c.optString("last_message_at", "").let {
+                        if (it.isBlank() || it.equals("null", ignoreCase = true)) "now" else it
+                    }
                     val unreadCount = c.optInt("unread_count", 0)
                     val isOnline = c.optInt("is_online", 0) == 1 || c.optBoolean("is_online", false)
                     val isVerified = c.optInt("is_verified", 0) == 1 || c.optBoolean("is_verified", false) || c.optInt("verified", 0) == 1 || c.optBoolean("verified", false)
@@ -202,10 +204,7 @@ object MessagesApiService {
                             id = id.toString(),
                             participant = participant,
                             lastMessage = lastText,
-                            lastTimestamp = MessagesCache.parseMessage(JSONObject().apply {
-                                put("id", 0L)
-                                put("created_at", lastTime)
-                            }, userId)?.timestamp ?: "Just now",
+                            lastTimestamp = lastTime,
                             unreadCount = unreadCount,
                             messages = emptyList(),
                             rawConversationId = id
@@ -425,9 +424,42 @@ object MessagesApiService {
                 token = token,
                 timeoutMs = 6000
             )
-            val obj = JSONObject(res)
-            val online = obj.optBoolean("online", false)
-            val lastSeen = obj.optString("last_seen_at").takeIf { it.isNotBlank() && it != "null" }
+            val root = JSONObject(res)
+            val obj = root.optJSONObject("data")
+                ?: root.optJSONObject("presence")
+                ?: root.optJSONObject("user")
+                ?: root
+            val online = obj.optBoolean("online", false) ||
+                obj.optBoolean("is_online", false) ||
+                obj.optBoolean("isOnline", false) ||
+                obj.optInt("online", 0) == 1 ||
+                obj.optInt("is_online", 0) == 1 ||
+                root.optBoolean("online", false) ||
+                root.optBoolean("is_online", false)
+
+            val lastSeenKeys = listOf(
+                "last_seen_at",
+                "last_seen",
+                "lastSeenAt",
+                "lastSeen",
+                "last_active_at",
+                "last_active",
+                "lastActiveAt",
+                "seen_at",
+                "updated_at"
+            )
+            fun extractTimestamp(source: JSONObject): String? {
+                for (key in lastSeenKeys) {
+                    if (!source.has(key) || source.isNull(key)) continue
+                    val rawVal = source.opt(key) ?: continue
+                    val text = rawVal.toString().trim()
+                    if (text.isNotBlank() && !text.equals("null", ignoreCase = true) && text != "0") {
+                        return text
+                    }
+                }
+                return null
+            }
+            val lastSeen = extractTimestamp(obj) ?: extractTimestamp(root)
             PresenceStatus(online = online, lastSeenAt = lastSeen)
         } catch (e: Exception) {
             PresenceStatus(online = false, lastSeenAt = null)
