@@ -1,4 +1,4 @@
-name: Android Build & Release (APK & AAB)
+name: Android Signed Release (APK, AAB, Keystore & Fingerprints)
 
 on:
   push:
@@ -20,9 +20,8 @@ on:
         default: 'all'
         options:
           - 'all'
+          - 'release_signed'
           - 'debug'
-          - 'release'
-          - 'bundle'
       version_name:
         description: 'Version Name (e.g., 1.0.0)'
         required: false
@@ -31,135 +30,318 @@ on:
         description: 'Version Code (e.g., 1)'
         required: false
         default: '1'
+      include_keystore_artifact:
+        description: 'Include keystore file in private workflow artifact (1-day retention)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+env:
+  APP_ID: co.feathered.ap
+  DEFAULT_KEY_ALIAS: upload
+
 jobs:
   build:
-    name: Build Android APK & AAB
+    name: Build & Sign co.feathered.ap (APK & AAB)
     runs-on: ubuntu-latest
 
     steps:
-      - name: 📥 Checkout Repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: ☕ Setup Java 21 (Temurin)
+      - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: 🐘 Setup Gradle
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: wrapper
 
-      - name: 🔑 Configure Keystores
-        id: keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      - name: Prepare Output Directory & Debug Keystore
         run: |
-          # Restore debug keystore from repository base64 file
+          mkdir -p release-outputs
+          chmod +x gradlew
+
+          # Restore debug keystore from repository base64 file (never modifies repo files)
           if [ -f "debug.keystore.base64" ]; then
-            echo "Restoring debug.keystore..."
             base64 -d debug.keystore.base64 > debug.keystore
           elif [ ! -f "debug.keystore" ]; then
-            echo "Generating fallback debug keystore..."
-            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          # Configure release keystore if secret is provided
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Decoding release keystore..."
-            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
-            echo "keystore_configured=true" >> $GITHUB_OUTPUT
-            echo "KEYSTORE_FILE=$(pwd)/release.keystore" >> $GITHUB_ENV
-            echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
-            echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> $GITHUB_ENV
-            echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> $GITHUB_ENV
-          else
-            echo "No release keystore secret provided. Debug signing will be used."
-            echo "keystore_configured=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: ⚙️ Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: 📄 Ensure Google Services JSON
+      - name: Ensure Google Services JSON
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Writing google-services.json from secret..."
-            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          elif [ ! -f "app/google-services.json" ]; then
-            echo "Restoring default google-services.json..."
-            echo "ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiMTg1MjkxMDU5NyIsCiAgICAicHJvamVjdF9pZCI6ICJmZWF0aGVyZWRzb2NpYWwiLAogICAgInN0b3JhZ2VfYnVja2V0IjogImZlYXRoZXJlZHNvY2lhbC5maXJlYmFzZXN0b3JhZ2UuYXBwIgogIH0sCiAgImNsaWVudCI6IFsKICAgIHsKICAgICAgImNsaWVudF9pbmZvIjogewogICAgICAgICJtb2JpbGVzZGtfYXBwX2lkIjogIjE6MTg1MjkxMDU5NzphbmRyb2lkOjExODFkMGQyZWM4NjA0MmIxNjQwNmMiLAogICAgICAgICJhbmRyb2lkX2NsaWVudF9pbmZvIjogewogICAgICAgICAgInBhY2thZ2VfbmFtZSI6ICJjby5mZWF0aGVyZWQuYXAiCiAgICAgICAgfQogICAgICB9LAogICAgICAib2F1dGhfY2xpZW50IjogW10sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50X2tleSI6ICJBSXphU3lDTllzamRBWFJST0l3Ml83WWdlV3dLYlpvNDRWYnowWUUiCiAgICAgICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9zZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFtdCiAgICAgICAgfQogICAgICB9CiAgICB9CiAgXSwKICAiY29uZmlndXJhdGlvbl92ZXJzaW9uIjogIjEiCn0K" | base64 -d > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
 
+      - name: Resolve Version Metadata
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          VERSION_NAME="${INPUT_VERSION_NAME:-1.0.0}"
+          VERSION_CODE="${INPUT_VERSION_CODE:-1}"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: 🚀 Build Debug APK
+      - name: Configure or Generate Upload Keystore
+        id: keystore
+        if: ${{ inputs.build_type != 'debug' && github.event_name != 'pull_request' }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS_RAW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS_RAW: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          KEY_ALIAS="${KEY_ALIAS_RAW:-$DEFAULT_KEY_ALIAS}"
+          KEY_PASS="${KEY_PASS_RAW:-$STORE_PASS}"
+
+          if [ -z "$STORE_PASS" ]; then
+            echo "::warning::ANDROID_KEYSTORE_PASSWORD secret is not configured. Skipping release signing."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          export STORE_PASS
+          export KEY_PASS
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Decoding existing upload keystore from ANDROID_KEYSTORE_BASE64 secret..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > feathered-upload.jks
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set — generating new PKCS12 upload keystore (alias: $KEY_ALIAS)..."
+            keytool -genkeypair -v \
+              -keystore feathered-upload.jks \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias "$KEY_ALIAS" \
+              -storepass:env STORE_PASS \
+              -keypass:env KEY_PASS \
+              -dname "CN=Feathered, OU=Mobile, O=Feathered, C=US"
+            base64 -w 0 feathered-upload.jks > release-outputs/feathered-upload.jks.base64.txt
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          cp feathered-upload.jks release-outputs/feathered-upload.jks
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "alias=${KEY_ALIAS}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract All Certificate Fingerprints (MD5, SHA-1, SHA-256)
+        id: fingerprints
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
+        env:
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ steps.keystore.outputs.alias }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          KEYSTORE_GENERATED: ${{ steps.keystore.outputs.generated }}
+        run: |
+          set -euo pipefail
+          export STORE_PASS
+
+          # Export certificate DER to reliably compute MD5, SHA-1, and SHA-256 on JDK 21
+          keytool -exportcert \
+            -keystore feathered-upload.jks \
+            -alias "$KEY_ALIAS" \
+            -storepass:env STORE_PASS \
+            -file cert.der
+
+          MD5_FP=$(openssl x509 -inform DER -in cert.der -noout -fingerprint -md5 | cut -d'=' -f2)
+          SHA1_FP=$(openssl x509 -inform DER -in cert.der -noout -fingerprint -sha1 | cut -d'=' -f2)
+          SHA256_FP=$(openssl x509 -inform DER -in cert.der -noout -fingerprint -sha256 | cut -d'=' -f2)
+          CERT_DETAILS=$(keytool -list -v -keystore feathered-upload.jks -alias "$KEY_ALIAS" -storepass:env STORE_PASS)
+          rm -f cert.der
+
+          cat <<EOF > release-outputs/fingerprints.txt
+          App ID: ${APP_ID}
+          Key Alias: ${KEY_ALIAS}
+          Version: ${VERSION_NAME} (${VERSION_CODE})
+
+          === Certificate Fingerprints ===
+          MD5:     ${MD5_FP}
+          SHA-1:   ${SHA1_FP}
+          SHA-256: ${SHA256_FP}
+
+          === Full Keytool Certificate Details ===
+          ${CERT_DETAILS}
+          EOF
+
+          {
+            echo "## Signing Summary (\`${APP_ID}\`)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| **App ID** | \`${APP_ID}\` |"
+            echo "| **Key Alias** | \`${KEY_ALIAS}\` |"
+            echo "| **Version** | \`${VERSION_NAME} (${VERSION_CODE})\` |"
+            echo "| **MD5** | \`${MD5_FP}\` |"
+            echo "| **SHA-1** | \`${SHA1_FP}\` |"
+            echo "| **SHA-256** | \`${SHA256_FP}\` |"
+            echo ""
+            if [ "$KEYSTORE_GENERATED" = "true" ]; then
+              echo "> **Action Required:** A new upload keystore was generated on this run. Download the \`Feathered-Upload-Keystore\` artifact immediately, store \`feathered-upload.jks\` safely offline, copy the contents of \`feathered-upload.jks.base64.txt\` into the \`ANDROID_KEYSTORE_BASE64\` GitHub Actions secret for all future releases, and delete the keystore artifact."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Debug APK
         if: ${{ inputs.build_type == 'all' || inputs.build_type == 'debug' || inputs.build_type == '' }}
         run: |
-          ./gradlew assembleDebug \
-            -PversionCode=${{ inputs.version_code || '1' }} \
-            -PversionName=${{ inputs.version_name || '1.0.0' }} \
+          ./gradlew :app:assembleDebug \
+            -PversionCode=${{ steps.version.outputs.code }} \
+            -PversionName=${{ steps.version.outputs.name }} \
             --stacktrace
 
-      - name: 📦 Build Release APK
-        if: ${{ inputs.build_type == 'all' || inputs.build_type == 'release' || github.event_name == 'push' }}
-        continue-on-error: true
+      - name: Build Release APK & Google Play AAB
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
         run: |
-          ./gradlew assembleRelease \
-            -PversionCode=${{ inputs.version_code || '1' }} \
-            -PversionName=${{ inputs.version_name || '1.0.0' }} \
+          ./gradlew :app:assembleRelease :app:bundleRelease \
+            -PversionCode=${{ steps.version.outputs.code }} \
+            -PversionName=${{ steps.version.outputs.name }} \
             --stacktrace
 
-      - name: 🌐 Build Google Play Bundle (AAB)
-        if: ${{ inputs.build_type == 'all' || inputs.build_type == 'bundle' || github.ref_type == 'tag' }}
-        continue-on-error: true
+      - name: Align, Sign & Verify Release APK and AAB
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
+        env:
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS_RAW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ steps.keystore.outputs.alias }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
-          ./gradlew bundleRelease \
-            -PversionCode=${{ inputs.version_code || '1' }} \
-            -PversionName=${{ inputs.version_name || '1.0.0' }} \
-            --stacktrace
+          set -euo pipefail
+          KEY_PASS="${KEY_PASS_RAW:-$STORE_PASS}"
+          export STORE_PASS
+          export KEY_PASS
 
-      - name: 📤 Upload Debug APK Artifact
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR/build-tools/"* | sort -V | tail -n 1)"
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          # Locate unsigned release APK & AAB
+          UNSIGNED_APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          UNSIGNED_AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
+
+          if [ -z "$UNSIGNED_APK" ] || [ -z "$UNSIGNED_AAB" ]; then
+            echo "::error::Could not locate release APK or AAB build outputs."
+            exit 1
+          fi
+
+          ALIGNED_APK="release-outputs/aligned-release.apk"
+          SIGNED_APK="release-outputs/${APP_ID}-v${VERSION_NAME}-release-signed.apk"
+          SIGNED_AAB="release-outputs/${APP_ID}-v${VERSION_NAME}-release-signed.aab"
+
+          # 1. Align & Sign APK (v1 + v2 + v3 schemes)
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks feathered-upload.jks \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASS \
+            --key-pass env:KEY_PASS \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          rm -f "$ALIGNED_APK"
+
+          echo "=== APK Signature Verification ===" > release-outputs/verification.txt
+          "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK" >> release-outputs/verification.txt
+
+          # 2. Sign & Verify AAB (Google Play Bundle)
+          cp "$UNSIGNED_AAB" "$SIGNED_AAB"
+          jarsigner -verbose \
+            -sigalg SHA256withRSA \
+            -digestalg SHA-256 \
+            -keystore feathered-upload.jks \
+            -storepass:env STORE_PASS \
+            -keypass:env KEY_PASS \
+            "$SIGNED_AAB" \
+            "$KEY_ALIAS"
+
+          echo "" >> release-outputs/verification.txt
+          echo "=== AAB Signature Verification ===" >> release-outputs/verification.txt
+          jarsigner -verify -certs "$SIGNED_AAB" >> release-outputs/verification.txt
+
+          # Clean up working keystore outside artifact staging
+          rm -f feathered-upload.jks
+
+      - name: Upload Signed Google Play AAB Artifact
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feathered-Signed-AAB
+          path: release-outputs/*-release-signed.aab
+          retention-days: 14
+
+      - name: Upload Signed Release APK Artifact
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feathered-Signed-APK
+          path: release-outputs/*-release-signed.apk
+          retention-days: 14
+
+      - name: Upload All Fingerprints & Signature Verification Artifact
+        if: ${{ steps.keystore.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feathered-Fingerprints
+          path: |
+            release-outputs/fingerprints.txt
+            release-outputs/verification.txt
+          retention-days: 14
+
+      - name: Upload Keystore Artifact (First-Run Generation or Explicit Request Only)
+        if: ${{ steps.keystore.outputs.ready == 'true' && (steps.keystore.outputs.generated == 'true' || inputs.include_keystore_artifact == true) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feathered-Upload-Keystore
+          path: |
+            release-outputs/feathered-upload.jks
+            release-outputs/feathered-upload.jks.base64.txt
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Upload Debug APK Artifact
+        if: ${{ inputs.build_type == 'all' || inputs.build_type == 'debug' || inputs.build_type == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: Feathered-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
-      - name: 📤 Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
-        if: always()
-        continue-on-error: true
-        with:
-          name: Feathered-Release-APK
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 14
-
-      - name: 📤 Upload Google Play Bundle (AAB) Artifact
-        uses: actions/upload-artifact@v4
-        if: always()
-        continue-on-error: true
-        with:
-          name: Feathered-GooglePlay-AAB
-          path: app/build/outputs/bundle/release/*.aab
-          retention-days: 14
-
-      - name: 🏷️ Publish GitHub Release (on Tag Push)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release (on Tag Push — Signed AAB, APK & Fingerprints Only)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.keystore.outputs.ready == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+            release-outputs/*-release-signed.aab
+            release-outputs/*-release-signed.apk
+            release-outputs/fingerprints.txt
+            release-outputs/verification.txt
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
