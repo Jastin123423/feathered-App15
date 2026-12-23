@@ -48,6 +48,7 @@ jobs:
   build:
     name: Build & Sign co.feathered.ap (APK & AAB)
     runs-on: ubuntu-latest
+    environment: ANDROID_KEYSTORE_PASSWORD
 
     steps:
       - name: Checkout Repository
