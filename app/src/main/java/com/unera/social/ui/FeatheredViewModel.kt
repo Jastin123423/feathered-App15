@@ -22,6 +22,7 @@ import com.unera.social.data.UserSessionManager
 import com.unera.social.data.VideosApiService
 import com.unera.social.data.FeedInteractionApiService
 import com.unera.social.data.SongsApiService
+import com.unera.social.data.MusicPlaybackUtils
 import android.content.Context
 import android.net.Uri
 import com.unera.social.data.MediaUploadHelper
@@ -157,19 +158,19 @@ data class FeatheredUiState(
     val showMenuOverlay: Boolean = false,
     val selectedUserProfile: User? = null,
     val selectedUserProfileTab: String = "Posts",
-    // F-Music state
+    // Music state
     val songs: List<Song> = emptyList(),
     val isSongsLoading: Boolean = false,
     val currentAudioTrack: AudioTrack? = null,
     val isPlayingAudio: Boolean = false,
     val audioPositionSeconds: Int = 0,
-    val audioDurationSeconds: Int = 180,
+    val audioDurationSeconds: Int = 0,
     val isPlayerExpanded: Boolean = false,
     val isShuffleEnabled: Boolean = false,
     val isRepeatEnabled: Boolean = false,
     val audioVolume: Float = 1.0f,
-    val likedTrackKeys: Set<String> = setOf("music:1", "music:4", "music:6"),
-    val myTotalPlays: Long = 33290L,
+    val likedTrackKeys: Set<String> = emptySet(),
+    val myTotalPlays: Long = 0L,
     val trackPlays: Map<String, Long> = emptyMap(),
     val songComments: Map<String, List<SongComment>> = mapOf(
         "1" to MockData.initialSongComments.filter { it.songId == "1" },
@@ -7898,46 +7899,88 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // ==========================================
-    // F-MUSIC AUDIO PLAYER & CATALOG METHODS
+    // MUSIC AUDIO PLAYER & CATALOG METHODS
     // ==========================================
 
     private var playbackJob: Job? = null
     private var downloadJob: Job? = null
+    private var lastSongsFetchedAtMs: Long = 0L
+    private val songsCacheTtlMs: Long = 60_000L
 
     fun playTrack(track: AudioTrack) {
+        // Songs only — normalize type to "music" and do NOT fabricate play counts before playback starts
+        val normalizedTrack = track.copy(type = "music")
+        playbackJob?.cancel()
         _uiState.update { state ->
-            val trackKey = "music:${track.id}"
-            val currentPlays = state.trackPlays[trackKey] ?: (state.songs.find { it.id == track.id }?.stats?.plays ?: 0L)
-            val isMyTrack = state.currentUser.id == track.uploaderId
             state.copy(
-                currentAudioTrack = track,
+                currentAudioTrack = normalizedTrack,
                 isPlayingAudio = true,
                 audioPositionSeconds = 0,
-                audioDurationSeconds = if (track.duration > 0) track.duration else 180,
-                trackPlays = state.trackPlays + (trackKey to (currentPlays + 1L)),
-                myTotalPlays = if (isMyTrack) state.myTotalPlays + 1L else state.myTotalPlays
+                audioDurationSeconds = if (normalizedTrack.duration > 0) normalizedTrack.duration else 0
             )
         }
-        startPlaybackTicker()
     }
 
-    private fun startPlaybackTicker() {
-        playbackJob?.cancel()
-        playbackJob = viewModelScope.launch {
-            while (true) {
-                delay(1000L)
-                val state = _uiState.value
-                if (!state.isPlayingAudio || state.currentAudioTrack == null) break
+    /**
+     * Called by GlobalAudioPlayer once per loaded track when ExoPlayer actually begins playing
+     * (matching web MusicSystem.tsx onStarted -> POST /api/songs/:id/play).
+     * Never double-counts pause/resume; updates live plays_count from the server response.
+     */
+    fun recordTrackPlayStarted(track: AudioTrack) {
+        val songId = track.id.trim()
+        if (songId.isEmpty()) return
+        val state = _uiState.value
+        val viewerId: Long? = if (state.isGuest || !state.isLoggedIn || state.currentUser.id <= 0L) {
+            null
+        } else {
+            state.currentUser.id
+        }
+        val token = UserSessionManager.getAuthToken(getApplication<Application>().applicationContext)
+        viewModelScope.launch {
+            val serverPlays = SongsApiService.recordSongPlay(
+                songId = songId,
+                userId = viewerId,
+                token = token
+            ) ?: return@launch
 
-                if (state.audioPositionSeconds >= state.audioDurationSeconds) {
-                    if (state.isRepeatEnabled) {
-                        _uiState.update { it.copy(audioPositionSeconds = 0) }
+            val trackKey = MusicPlaybackUtils.trackPlayKey(songId, "music")
+            _uiState.update { current ->
+                val updatedTrackPlays = current.trackPlays + (trackKey to serverPlays)
+                val updatedSongs = current.songs.map { song ->
+                    if (song.id == songId) {
+                        song.copy(stats = song.stats.copy(plays = serverPlays))
                     } else {
-                        nextTrack()
+                        song
                     }
-                } else {
-                    _uiState.update { it.copy(audioPositionSeconds = it.audioPositionSeconds + 1) }
                 }
+                val liveCreatorPlays = MusicPlaybackUtils.computeCreatorTotalPlays(
+                    songs = updatedSongs,
+                    uploaderId = current.currentUser.id,
+                    trackPlays = updatedTrackPlays
+                )
+                current.copy(
+                    songs = updatedSongs,
+                    trackPlays = updatedTrackPlays,
+                    myTotalPlays = liveCreatorPlays
+                )
+            }
+        }
+    }
+
+    /**
+     * Syncs real playback position & duration reported by ExoPlayer.
+     */
+    fun syncAudioPlaybackState(positionSec: Int, durationSec: Int) {
+        _uiState.update { state ->
+            val safeDuration = if (durationSec > 0) durationSec else state.audioDurationSeconds
+            val safePosition = if (safeDuration > 0) positionSec.coerceIn(0, safeDuration) else positionSec.coerceAtLeast(0)
+            if (state.audioPositionSeconds == safePosition && state.audioDurationSeconds == safeDuration) {
+                state
+            } else {
+                state.copy(
+                    audioPositionSeconds = safePosition,
+                    audioDurationSeconds = safeDuration
+                )
             }
         }
     }
@@ -7950,14 +7993,15 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             if (_uiState.value.currentAudioTrack != null) {
                 _uiState.update { it.copy(isPlayingAudio = true) }
-                startPlaybackTicker()
             }
         }
     }
 
     fun seekAudio(seconds: Int) {
         _uiState.update { state ->
-            state.copy(audioPositionSeconds = seconds.coerceIn(0, state.audioDurationSeconds))
+            val maxDur = state.audioDurationSeconds.coerceAtLeast(0)
+            val clamped = if (maxDur > 0) seconds.coerceIn(0, maxDur) else seconds.coerceAtLeast(0)
+            state.copy(audioPositionSeconds = clamped)
         }
     }
 
@@ -8087,29 +8131,70 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun downloadTrack(trackId: String) {
         val state = _uiState.value
-        val trackTitle = state.songs.find { it.id == trackId }?.title
-            ?: state.currentAudioTrack?.takeIf { it.id == trackId }?.title
-            ?: "Track"
+        val song = state.songs.find { it.id == trackId }
+        val activeTrack = state.currentAudioTrack?.takeIf { it.id == trackId }
+        val trackTitle = song?.title ?: activeTrack?.title ?: "Track"
+        val trackArtist = song?.artist ?: activeTrack?.artist ?: "Unknown Artist"
+        val audioUrl = song?.audioUrl?.takeIf { it.isNotBlank() }
+            ?: activeTrack?.url?.takeIf { it.isNotBlank() }
+            ?: ""
 
+        if (audioUrl.isBlank()) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(downloadToast = "Audio file unavailable for \"$trackTitle\"") }
+                delay(3000)
+                _uiState.update { it.copy(downloadToast = null) }
+            }
+            return
+        }
+
+        if (state.downloadingTrackId == trackId) return
+
+        val appContext = getApplication<Application>().applicationContext
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
-            _uiState.update { it.copy(downloadingTrackId = trackId, downloadProgress = 15, downloadToast = "Starting download...") }
-            delay(400)
-            _uiState.update { it.copy(downloadProgress = 45) }
-            delay(400)
-            _uiState.update { it.copy(downloadProgress = 85) }
-            delay(350)
-            _uiState.update { it.copy(downloadProgress = 100) }
-            delay(300)
             _uiState.update {
                 it.copy(
-                    downloadingTrackId = null,
-                    downloadProgress = 0,
-                    downloadedTrackIds = it.downloadedTrackIds + trackId,
-                    downloadToast = "Downloaded \"$trackTitle\""
+                    downloadingTrackId = trackId,
+                    downloadProgress = 2,
+                    downloadToast = "Downloading \"$trackTitle\"..."
                 )
             }
-            delay(3000)
+            val result = SongsApiService.downloadSongToDevice(
+                context = appContext,
+                audioUrl = audioUrl,
+                title = trackTitle,
+                artist = trackArtist,
+                onProgress = { pct ->
+                    _uiState.update { curr ->
+                        if (curr.downloadingTrackId == trackId) {
+                            curr.copy(downloadProgress = pct)
+                        } else curr
+                    }
+                }
+            )
+            result.fold(
+                onSuccess = { savedName ->
+                    _uiState.update {
+                        it.copy(
+                            downloadingTrackId = null,
+                            downloadProgress = 0,
+                            downloadedTrackIds = it.downloadedTrackIds + trackId,
+                            downloadToast = "Saved \"$savedName\" to Music"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            downloadingTrackId = null,
+                            downloadProgress = 0,
+                            downloadToast = err.message ?: "Download failed for \"$trackTitle\""
+                        )
+                    }
+                }
+            )
+            delay(3500)
             _uiState.update { it.copy(downloadToast = null) }
         }
     }
@@ -8175,16 +8260,43 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(activeShareTrack = null) }
     }
 
-    fun refreshLiveSongs() {
+    fun refreshLiveSongs(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && _uiState.value.songs.isNotEmpty() && (now - lastSongsFetchedAtMs) < songsCacheTtlMs) {
+            // Recompute creator total plays in case account changed, without hitting DB again
+            _uiState.update { state ->
+                val liveCreatorPlays = MusicPlaybackUtils.computeCreatorTotalPlays(
+                    songs = state.songs,
+                    uploaderId = state.currentUser.id,
+                    trackPlays = state.trackPlays
+                )
+                if (state.myTotalPlays == liveCreatorPlays) state else state.copy(myTotalPlays = liveCreatorPlays)
+            }
+            return
+        }
         launchSafe {
             if (_uiState.value.songs.isEmpty()) {
                 _uiState.update { it.copy(isSongsLoading = true) }
             }
             val liveSongs = SongsApiService.fetchSongs()
+            lastSongsFetchedAtMs = System.currentTimeMillis()
             SmartNavigationCache.markScreenRefreshed("MUSIC")
             _uiState.update { state ->
+                val liveTrackPlays = buildMap {
+                    putAll(state.trackPlays)
+                    liveSongs.forEach { song ->
+                        put(MusicPlaybackUtils.trackPlayKey(song.id, "music"), song.stats.plays)
+                    }
+                }
+                val liveCreatorPlays = MusicPlaybackUtils.computeCreatorTotalPlays(
+                    songs = liveSongs,
+                    uploaderId = state.currentUser.id,
+                    trackPlays = liveTrackPlays
+                )
                 state.copy(
                     songs = liveSongs,
+                    trackPlays = liveTrackPlays,
+                    myTotalPlays = liveCreatorPlays,
                     isSongsLoading = false
                 )
             }
@@ -8243,7 +8355,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                             songUploadStatus = "Song published successfully!"
                         )
                     }
-                    refreshLiveSongs()
+                    refreshLiveSongs(force = true)
                     delay(1000)
                     _uiState.update { it.copy(songUploadProgress = null, songUploadStatus = null) }
                     onComplete?.invoke(true, null)
@@ -8326,7 +8438,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         songUploadStatus = "Album published with $successCount tracks!"
                     )
                 }
-                refreshLiveSongs()
+                refreshLiveSongs(force = true)
                 delay(1200)
                 _uiState.update { it.copy(songUploadProgress = null, songUploadStatus = null) }
                 onComplete?.invoke(successCount > 0, if (successCount > 0) null else "No tracks uploaded")
@@ -8375,7 +8487,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                         songUploadStatus = "Track published!"
                     )
                 }
-                refreshLiveSongs()
+                refreshLiveSongs(force = true)
             } else {
                 _uiState.update { it.copy(songUploadProgress = 100, songUploadStatus = "Failed to publish") }
             }

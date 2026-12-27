@@ -29,11 +29,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
+import com.unera.social.data.FeatheredMediaCache
+import com.unera.social.data.MusicPlaybackUtils
 import com.unera.social.model.AudioTrack
 import com.unera.social.model.User
 import com.unera.social.ui.theme.*
+import kotlinx.coroutines.delay
 
 private const val DEFAULT_MUSIC_COVER = "https://media.featheredsocial.site/task_01kftb3024ed7bm84gy6j485fh_1769336848_img_0.webp"
 
@@ -66,6 +68,8 @@ fun GlobalAudioPlayer(
     onToggleRepeat: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onDownload: () -> Unit,
+    onTrackStarted: (AudioTrack) -> Unit = {},
+    onPlaybackProgress: (positionSeconds: Int, durationSeconds: Int) -> Unit = { _, _ -> },
     onOpenDiscussions: () -> Unit = {},
     onOpenShare: () -> Unit = {},
     onArtistClick: (Long) -> Unit = {},
@@ -75,17 +79,55 @@ fun GlobalAudioPlayer(
 
     val context = LocalContext.current
     val effectiveVolume = remember(volume) { if (volume <= 0f) 1.0f else volume.coerceIn(0f, 1f) }
+    val playDeduplicator = remember { MusicPlaybackUtils.PlaySessionDeduplicator() }
+
+    val latestTrack by rememberUpdatedState(currentTrack)
+    val latestOnTrackStarted by rememberUpdatedState(onTrackStarted)
+    val latestOnPlaybackProgress by rememberUpdatedState(onPlaybackProgress)
+    val latestOnNext by rememberUpdatedState(onNext)
+    val latestIsRepeat by rememberUpdatedState(isRepeat)
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
+        FeatheredMediaCache.buildCachedExoPlayer(context).apply {
             repeatMode = if (isRepeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             this.volume = effectiveVolume
         }
     }
 
+    // Listen to real ExoPlayer playback transitions (fires onTrackStarted once per loaded track)
     DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isNowPlaying: Boolean) {
+                if (isNowPlaying) {
+                    val active = latestTrack
+                    val key = MusicPlaybackUtils.trackPlayKey(active.id, active.type)
+                    if (playDeduplicator.shouldRecordPlay(key)) {
+                        latestOnTrackStarted(active)
+                    }
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        val durSec = if (exoPlayer.duration > 0L) (exoPlayer.duration / 1000L).toInt() else 0
+                        val posSec = (exoPlayer.currentPosition.coerceAtLeast(0L) / 1000L).toInt()
+                        if (durSec > 0) {
+                            latestOnPlaybackProgress(posSec, durSec)
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        if (!latestIsRepeat) {
+                            latestOnNext()
+                        }
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
             try {
+                exoPlayer.removeListener(listener)
                 exoPlayer.stop()
                 exoPlayer.release()
             } catch (e: Exception) {
@@ -94,8 +136,9 @@ fun GlobalAudioPlayer(
         }
     }
 
-    // Media source loading
-    LaunchedEffect(currentTrack.id, currentTrack.url) {
+    // Media source loading (resets deduplicator when track id/type changes)
+    LaunchedEffect(currentTrack.id, currentTrack.type, currentTrack.url) {
+        playDeduplicator.onTrackLoaded(MusicPlaybackUtils.trackPlayKey(currentTrack.id, currentTrack.type))
         val trackUrl = currentTrack.url.trim()
         if (trackUrl.isNotBlank() && trackUrl != "null") {
             try {
@@ -127,6 +170,18 @@ fun GlobalAudioPlayer(
         }
     }
 
+    // Smooth real-time position & duration sync from ExoPlayer
+    LaunchedEffect(exoPlayer, isPlaying, currentTrack.id) {
+        while (isPlaying) {
+            val durMs = exoPlayer.duration
+            val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (durMs > 0L) {
+                latestOnPlaybackProgress((posMs / 1000L).toInt(), (durMs / 1000L).toInt())
+            }
+            delay(500L)
+        }
+    }
+
     LaunchedEffect(effectiveVolume) {
         exoPlayer.volume = effectiveVolume
     }
@@ -143,18 +198,14 @@ fun GlobalAudioPlayer(
         }
     }
 
-    // Mini Player bar at bottom
+    // Mini Player bar at bottom (clean — no download icon on minimized player)
     MiniAudioPlayerBar(
         track = currentTrack,
         isPlaying = isPlaying,
         isLiked = isLiked,
-        isDownloading = isDownloading,
-        downloadProgress = downloadProgress,
         onTogglePlay = onTogglePlay,
         onNext = onNext,
-        onPrevious = onPrevious,
         onToggleLike = onToggleLike,
-        onDownload = onDownload,
         onClose = onClose,
         onClick = onExpand,
         onArtistClick = { onArtistClick(currentTrack.uploaderId) },
@@ -238,19 +289,17 @@ fun MiniAudioPlayerBar(
     track: AudioTrack,
     isPlaying: Boolean,
     isLiked: Boolean,
-    isDownloading: Boolean,
-    downloadProgress: Int,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
-    onPrevious: () -> Unit,
     onToggleLike: () -> Unit,
-    onDownload: () -> Unit,
     onClose: () -> Unit,
     onClick: () -> Unit,
     onArtistClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val trackCover = if (track.cover.isNotBlank()) track.cover else DEFAULT_MUSIC_COVER
+    val coverRequest = remember(trackCover) { FeatheredMediaCache.buildThumbRequest(context, trackCover) }
 
     Surface(
         modifier = modifier
@@ -265,7 +314,7 @@ fun MiniAudioPlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -273,7 +322,7 @@ fun MiniAudioPlayerBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp),
+                    .padding(end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -284,7 +333,7 @@ fun MiniAudioPlayerBar(
                         .border(1.dp, AppColors.border, RoundedCornerShape(8.dp))
                 ) {
                     AsyncImage(
-                        model = trackCover,
+                        model = coverRequest,
                         contentDescription = track.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -337,99 +386,63 @@ fun MiniAudioPlayerBar(
                 }
             }
 
-            // Controls
+            // Streamlined Controls (accessible 48.dp touch targets, no download button on mini bar)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Like button
                 IconButton(
                     onClick = onToggleLike,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.testTag("mini_player_like_button")
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Like",
                         tint = if (isLiked) Color(0xFFF43F5E) else AppColors.textSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
-                // Prev button
-                IconButton(
-                    onClick = onPrevious,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = AppColors.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                // Play / Pause button
                 IconButton(
                     onClick = onTogglePlay,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(AppColors.primaryBlue)
+                    modifier = Modifier.testTag("mini_player_play_button")
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(AppColors.primaryBlue),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
-                // Next button
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.testTag("mini_player_next_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next",
                         tint = AppColors.textSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
-                // Download button
-                IconButton(
-                    onClick = onDownload,
-                    modifier = Modifier.size(34.dp),
-                    enabled = !isDownloading
-                ) {
-                    if (isDownloading) {
-                        CircularProgressIndicator(
-                            progress = { downloadProgress / 100f },
-                            modifier = Modifier.size(16.dp),
-                            color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Download",
-                            tint = AppColors.textSecondary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-
-                // Close button
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.testTag("mini_player_close_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Close",
                         tint = AppColors.textMuted,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -663,8 +676,8 @@ fun ExpandedAudioPlayerDialog(
                             )
                         }
 
-                        // Plays count pill
-                        val displayPlays = if (totalPlays > 0) totalPlays else 1450000L
+                        // Live plays count pill (strictly real backend count, zero fake fallback)
+                        val displayPlays = totalPlays.coerceAtLeast(0L)
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier
@@ -703,9 +716,9 @@ fun ExpandedAudioPlayerDialog(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 16.dp)
                     ) {
-                        // Progress bar with timestamps
-                        val safeDuration = if (durationSeconds > 0) durationSeconds else 180
-                        val currentPosition = positionSeconds.coerceIn(0, safeDuration)
+                        // Progress bar with real timestamps
+                        val safeDuration = durationSeconds.coerceAtLeast(0)
+                        val currentPosition = if (safeDuration > 0) positionSeconds.coerceIn(0, safeDuration) else positionSeconds.coerceAtLeast(0)
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -719,7 +732,7 @@ fun ExpandedAudioPlayerDialog(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = formatSeconds(safeDuration),
+                                text = if (safeDuration > 0) formatSeconds(safeDuration) else "--:--",
                                 color = AppColors.textSecondary,
                                 fontSize = 12.sp,
                                 fontFamily = InterFontFamily,
@@ -729,8 +742,8 @@ fun ExpandedAudioPlayerDialog(
 
                         Slider(
                             value = currentPosition.toFloat(),
-                            onValueChange = { onSeek(it.toInt()) },
-                            valueRange = 0f..safeDuration.toFloat(),
+                            onValueChange = { if (safeDuration > 0) onSeek(it.toInt()) },
+                            valueRange = 0f..maxOf(1f, safeDuration.toFloat()),
                             colors = SliderDefaults.colors(
                                 thumbColor = AppColors.primaryBlue,
                                 activeTrackColor = AppColors.primaryBlue,

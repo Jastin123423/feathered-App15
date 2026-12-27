@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import com.unera.social.ui.components.FeatheredIcons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -41,10 +40,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.unera.social.model.User
+import com.unera.social.ui.components.FeatheredIcons
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 // Color tokens reactive to Light / Dark theme
 private val PageBackground: Color @Composable get() = AppColors.bgScreen
@@ -53,11 +58,8 @@ private val SectionCardBg: Color @Composable get() = AppColors.bgCard
 private val InputBackground: Color @Composable get() = if (AppColors.isLight) AppColors.bgCard else Color(0xFF1E293B)
 private val BorderColor: Color @Composable get() = AppColors.borderStrong
 private val BrandBlue = Color(0xFF1877F2)
-private val BrandBlueHover = Color(0xFF166FE5)
-private val LocalTargetRed = Color(0xFFF02849)
-private val TextWhite: Color @Composable get() = AppColors.textPrimary
-private val TextMuted: Color @Composable get() = AppColors.textSecondary
-private val TextDisabled: Color @Composable get() = AppColors.textMuted
+private val TextPrimary: Color @Composable get() = AppColors.textPrimary
+private val TextSecondary: Color @Composable get() = AppColors.textSecondary
 
 // Curated stock cover options for fast selection
 private val PRESET_COVERS = listOf(
@@ -83,8 +85,48 @@ private val DEFAULT_LOCATIONS = listOf(
     "ExCeL London, United Kingdom"
 )
 
+private fun utcMidnightMillisForOffsetDays(offsetDays: Int): Long {
+    val local = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, offsetDays)
+    }
+    return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+    }.timeInMillis
+}
+
+private fun formatUtcMillisToIsoDate(utcMillis: Long): String {
+    val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return sdf.format(Date(utcMillis))
+}
+
+private fun formatUtcMillisToDisplayDate(utcMillis: Long): String {
+    val sdf = SimpleDateFormat("EEE, MMM d, yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return sdf.format(Date(utcMillis))
+}
+
+private fun format24HourTime(hour: Int, minute: Int): String {
+    return String.format(Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+}
+
+private fun formatDisplayTime(hour: Int, minute: Int): String {
+    val safeHour = hour.coerceIn(0, 23)
+    val safeMinute = minute.coerceIn(0, 59)
+    val amPm = if (safeHour >= 12) "PM" else "AM"
+    val hour12 = when {
+        safeHour == 0 -> 12
+        safeHour > 12 -> safeHour - 12
+        else -> safeHour
+    }
+    return String.format(Locale.US, "%d:%02d %s", hour12, safeMinute, amPm)
+}
+
 /**
- * Location search bar with suggestions dropdown and manual fallback.
+ * Location search bar with suggestions dropdown.
  */
 @Composable
 fun LocationSearch(
@@ -106,136 +148,109 @@ fun LocationSearch(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            OutlinedTextField(
-                value = value,
-                onValueChange = {
-                    onChangeText(it)
-                    expanded = true
-                },
-                textStyle = LocalTextStyle.current.copy(
+        OutlinedTextField(
+            value = value,
+            onValueChange = {
+                onChangeText(it)
+                expanded = true
+            },
+            textStyle = LocalTextStyle.current.copy(
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp
+            ),
+            placeholder = {
+                Text(
+                    text = if (userFallbackLocation.isNotEmpty() && value.isEmpty()) {
+                        userFallbackLocation
+                    } else {
+                        "City, venue, or address"
+                    },
                     fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp
-                ),
-                placeholder = {
-                    Text(
-                        text = if (userFallbackLocation.isNotEmpty() && value.isEmpty()) {
-                            "Type location... ($userFallbackLocation)"
-                        } else {
-                            "Type location or search city, venue, or address..."
-                        },
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal,
-                        color = TextMuted,
-                        fontSize = 14.sp
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Place,
-                        contentDescription = "Location Pin",
-                        tint = TextMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                },
-                trailingIcon = {
-                    if (value.isNotEmpty()) {
-                        IconButton(onClick = {
-                            onChangeText("")
-                            expanded = false
-                        }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = TextMuted,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    fontWeight = FontWeight.Medium,
+                    color = TextSecondary.copy(alpha = 0.75f),
+                    fontSize = 14.5.sp
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Place,
+                    contentDescription = "Location",
+                    tint = BrandBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
+            trailingIcon = {
+                if (value.isNotEmpty()) {
+                    IconButton(onClick = {
+                        onChangeText("")
+                        expanded = false
+                    }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear location",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = InputBackground,
-                    unfocusedContainerColor = InputBackground,
-                    focusedBorderColor = BrandBlue,
-                    unfocusedBorderColor = BorderColor,
-                    focusedTextColor = TextWhite,
-                    unfocusedTextColor = TextWhite,
-                    cursorColor = BrandBlue
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("event_location_input")
-            )
-        }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = InputBackground,
+                unfocusedContainerColor = InputBackground,
+                focusedBorderColor = BrandBlue,
+                unfocusedBorderColor = BorderColor,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                cursorColor = BrandBlue
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("event_location_input")
+        )
 
-        // Suggestions Dropdown
         AnimatedVisibility(
-            visible = expanded && (filteredSuggestions.isNotEmpty() || value.trim().length >= 3),
+            visible = expanded && filteredSuggestions.isNotEmpty(),
             enter = fadeIn(),
             exit = fadeOut()
         ) {
             Card(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = SectionCardBg),
-                border = CardDefaults.outlinedCardBorder().copy(brush = Brush.linearGradient(listOf(BorderColor, BorderColor))),
+                border = BorderStroke(1.dp, BorderColor),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp)
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    if (filteredSuggestions.isNotEmpty()) {
-                        filteredSuggestions.forEach { suggestion ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onSelect(suggestion)
-                                        expanded = false
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.LocationOn,
-                                    contentDescription = null,
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = suggestion,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    color = TextWhite,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    } else if (value.trim().length >= 3) {
+                    filteredSuggestions.forEach { suggestion ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .clickable {
+                                    onSelect(suggestion)
+                                    expanded = false
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Keyboard,
+                                imageVector = Icons.Default.LocationOn,
                                 contentDescription = null,
-                                tint = TextMuted,
-                                modifier = Modifier.size(16.dp)
+                                tint = BrandBlue,
+                                modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Your typed location will be used.",
+                                text = suggestion,
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                color = TextMuted,
-                                fontSize = 12.sp
+                                fontWeight = FontWeight.Medium,
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -246,8 +261,10 @@ fun LocationSearch(
 }
 
 /**
- * Full-page Create Event Modal matching Feathered Web CreateEventModal.
+ * Full-page Create Event Modal with native Material 3 Calendar & Time pickers,
+ * crisp professional typography, and streamlined audience selection.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateEventModal(
     currentUser: User,
@@ -269,8 +286,15 @@ fun CreateEventModal(
     val userCountry = remember(currentUser.location) { resolveUserCountry(currentUser.location) }
     var title by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf("") }
-    var time by remember { mutableStateOf("") }
+
+    // Canonical date & time state (backed by Material 3 Calendar & Time pickers)
+    var selectedDateMillis by remember { mutableStateOf<Long?>(null) }
+    var selectedHour by remember { mutableStateOf<Int?>(null) }
+    var selectedMinute by remember { mutableStateOf<Int?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+    var useKeyboardTimeInput by remember { mutableStateOf(false) }
+
     var location by remember { mutableStateOf(currentUser.location.ifBlank { "Dar es Salaam, Tanzania" }) }
     var visibility by remember { mutableStateOf(if (groupId != null) "group" else "targeted") }
     var imageUri by remember { mutableStateOf<String?>(null) }
@@ -279,6 +303,24 @@ fun CreateEventModal(
 
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+
+    val dateDisplayText = remember(selectedDateMillis) {
+        selectedDateMillis?.let { formatUtcMillisToDisplayDate(it) } ?: ""
+    }
+    val timeDisplayText = remember(selectedHour, selectedMinute) {
+        if (selectedHour != null && selectedMinute != null) {
+            formatDisplayTime(selectedHour!!, selectedMinute!!)
+        } else ""
+    }
+
+    val quickDateOptions = remember {
+        listOf(
+            "Today" to utcMidnightMillisForOffsetDays(0),
+            "Tomorrow" to utcMidnightMillisForOffsetDays(1),
+            "In 3 Days" to utcMidnightMillisForOffsetDays(3),
+            "Next Week" to utcMidnightMillisForOffsetDays(7)
+        )
+    }
 
     // Android Native Visual Media Picker (Zero-permission photo picker)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -295,7 +337,7 @@ fun CreateEventModal(
     }
 
     val pageTitle = remember(groupId, groupName) {
-        if (groupId != null) "Create Event in ${groupName ?: "Group"}" else "Create event"
+        if (groupId != null) "Create Event in ${groupName ?: "Group"}" else "Create Event"
     }
 
     fun submitEvent() {
@@ -306,13 +348,16 @@ fun CreateEventModal(
             return
         }
 
-        if (date.trim().isEmpty()) {
-            errorMessage = "Date is required"
+        val pickedDateMillis = selectedDateMillis
+        if (pickedDateMillis == null) {
+            errorMessage = "Please select an event date"
             return
         }
 
-        if (time.trim().isEmpty()) {
-            errorMessage = "Time is required"
+        val pickedHour = selectedHour
+        val pickedMinute = selectedMinute
+        if (pickedHour == null || pickedMinute == null) {
+            errorMessage = "Please select an event time"
             return
         }
 
@@ -322,15 +367,18 @@ fun CreateEventModal(
             return
         }
 
+        val isoDate = formatUtcMillisToIsoDate(pickedDateMillis)
+        val formatted24hTime = format24HourTime(pickedHour, pickedMinute)
+
         isUploading = true
         coroutineScope.launch {
-            delay(350) // Smooth optimistic transition
+            delay(250)
             val finalCover = imageUri ?: "https://images.unsplash.com/photo-1501281668745-f7f57925c3b4?auto=format&fit=crop&w=1500&q=80"
             onCreate(
                 title.trim(),
                 desc.trim(),
-                date.trim(),
-                time.trim(),
+                isoDate,
+                formatted24hTime,
                 finalLocation,
                 if (groupId != null) "group" else visibility,
                 finalCover,
@@ -366,17 +414,15 @@ fun CreateEventModal(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .height(56.dp)
-                            .padding(horizontal = 12.dp),
+                            .height(58.dp)
+                            .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         IconButton(
                             onClick = onClose,
                             enabled = !isUploading,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("create_event_back_btn")
+                            modifier = Modifier.testTag("create_event_back_btn")
                         ) {
                             Icon(
                                 imageVector = FeatheredIcons.BackChevron,
@@ -389,14 +435,15 @@ fun CreateEventModal(
                         Text(
                             text = pageTitle,
                             fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 19.sp,
+                            letterSpacing = (-0.2).sp,
                             color = AppColors.headerText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 6.dp)
                         )
 
                         TextButton(
@@ -407,7 +454,7 @@ fun CreateEventModal(
                             Text(
                                 text = if (isUploading) "Creating..." else "Create",
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = if (isUploading) Color.White.copy(alpha = 0.6f)
                                     else if (AppColors.isLight) Color.White
@@ -424,20 +471,16 @@ fun CreateEventModal(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(scrollState)
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
                         .navigationBarsPadding(),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     // Error Banner
                     AnimatedVisibility(visible = errorMessage != null) {
                         Surface(
                             color = AppColors.dangerBg,
                             shape = RoundedCornerShape(12.dp),
-                            border = CardDefaults.outlinedCardBorder().copy(
-                                brush = Brush.linearGradient(
-                                    listOf(AppColors.dangerText.copy(alpha = 0.45f), AppColors.dangerText.copy(alpha = 0.45f))
-                                )
-                            ),
+                            border = BorderStroke(1.dp, AppColors.dangerText.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -454,9 +497,9 @@ fun CreateEventModal(
                                 Text(
                                     text = errorMessage ?: "",
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = AppColors.dangerText,
-                                    fontSize = 13.sp
+                                    fontSize = 13.5.sp
                                 )
                             }
                         }
@@ -464,19 +507,12 @@ fun CreateEventModal(
 
                     // 1. Cover Photo Section
                     Column {
-                        Text(
-                            text = "Cover photo",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 16.sp,
-                            color = TextWhite,
-                            modifier = Modifier.padding(bottom = 10.dp)
-                        )
+                        SectionLabel(text = "Cover Photo")
 
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(208.dp)
+                                .height(200.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .border(1.dp, BorderColor, RoundedCornerShape(16.dp))
                                 .background(SectionCardBg)
@@ -495,7 +531,6 @@ fun CreateEventModal(
                                     modifier = Modifier.fillMaxSize()
                                 )
 
-                                // Gradient overlay
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -507,11 +542,10 @@ fun CreateEventModal(
                                                 )
                                             )
                                         )
-                                    )
+                                )
 
-                                // "Change cover" pill button
                                 Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
+                                    color = Color.Black.copy(alpha = 0.68f),
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
@@ -522,26 +556,30 @@ fun CreateEventModal(
                                         fontFamily = InterFontFamily,
                                         color = Color.White,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                                     )
                                 }
 
-                                // Clear cover "X" button
                                 IconButton(
                                     onClick = { imageUri = null },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(10.dp)
-                                        .size(32.dp)
-                                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                                        .padding(4.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove Cover",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(Color.Black.copy(alpha = 0.68f), CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove cover",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
                             } else {
                                 Column(
@@ -558,25 +596,17 @@ fun CreateEventModal(
                                         Icon(
                                             imageVector = Icons.Default.PhotoCamera,
                                             contentDescription = null,
-                                            tint = TextWhite,
-                                            modifier = Modifier.size(24.dp)
+                                            tint = BrandBlue,
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Text(
-                                        text = "Add cover photo",
+                                        text = "Add Cover Photo",
                                         fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 15.sp,
-                                        color = TextWhite
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "Tap to choose from gallery or use presets below",
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Normal,
-                                        fontSize = 12.sp,
-                                        color = TextMuted
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp,
+                                        color = TextPrimary
                                     )
                                 }
                             }
@@ -590,11 +620,11 @@ fun CreateEventModal(
                                 .padding(top = 10.dp)
                         ) {
                             Text(
-                                text = if (imageUri != null) "1 cover selected" else "Presets:",
+                                text = "Themes",
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 12.sp,
-                                color = TextMuted
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                color = TextSecondary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             LazyRow(
@@ -602,12 +632,13 @@ fun CreateEventModal(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 items(PRESET_COVERS) { (url, label) ->
+                                    val selected = imageUri == url
                                     Surface(
                                         shape = RoundedCornerShape(20.dp),
-                                        color = if (imageUri == url) AppColors.bgBlueTint else SectionCardBg,
-                                        border = androidx.compose.foundation.BorderStroke(
-                                            1.dp,
-                                            if (imageUri == url) BrandBlue else AppColors.border
+                                        color = if (selected) AppColors.bgBlueTint else SectionCardBg,
+                                        border = BorderStroke(
+                                            if (selected) 1.5.dp else 1.dp,
+                                            if (selected) BrandBlue else AppColors.border
                                         ),
                                         modifier = Modifier.clickable {
                                             imageUri = url
@@ -617,10 +648,10 @@ fun CreateEventModal(
                                         Text(
                                             text = label,
                                             fontFamily = InterFontFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (imageUri == url) FontWeight.Medium else FontWeight.Normal,
-                                            color = if (imageUri == url) BrandBlue else TextWhite,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) BrandBlue else TextPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                         )
                                     }
                                 }
@@ -628,86 +659,72 @@ fun CreateEventModal(
                         }
                     }
 
-                    // 2. Event Type / Group Context Card
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = SectionCardBg),
-                        border = CardDefaults.outlinedCardBorder().copy(brush = Brush.linearGradient(listOf(BorderColor, BorderColor))),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    // Group context pill (only shown when creating inside a Group)
+                    if (groupId != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SectionCardBg,
+                            border = BorderStroke(1.dp, BorderColor),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .background(AppColors.bgChip, CircleShape),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (groupId != null) Icons.Default.Groups else Icons.Default.Public,
+                                    imageVector = Icons.Default.Groups,
                                     contentDescription = null,
-                                    tint = TextWhite,
+                                    tint = BrandBlue,
                                     modifier = Modifier.size(22.dp)
                                 )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = if (groupId != null) "Posting in ${groupName ?: "Group"}" else "Public Event",
+                                    text = groupName ?: "Group Event",
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
-                                    color = TextWhite
-                                )
-                                Text(
-                                    text = if (groupId != null) {
-                                        "Members of this group can discover and engage with this event."
-                                    } else {
-                                        "Create an event for the Feathered community."
-                                    },
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.sp,
-                                    color = TextMuted
+                                    color = TextPrimary
                                 )
                             }
                         }
                     }
 
-                    // 3. Event Name Input
+                    // 2. Event Name Input
                     Column {
-                        Text(
-                            text = "Event name",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                        SectionLabel(text = "Event Name")
                         OutlinedTextField(
                             value = title,
-                            onValueChange = { title = it },
+                            onValueChange = {
+                                title = it
+                                if (errorMessage != null) errorMessage = null
+                            },
                             textStyle = LocalTextStyle.current.copy(
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 14.sp
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
                             ),
-                            placeholder = { Text("What is your event called?", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = TextMuted, fontSize = 14.sp) },
+                            placeholder = {
+                                Text(
+                                    text = "Event title",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary.copy(alpha = 0.75f),
+                                    fontSize = 14.5.sp
+                                )
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = ImeAction.Next
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = InputBackground,
                                 unfocusedContainerColor = InputBackground,
                                 focusedBorderColor = BrandBlue,
                                 unfocusedBorderColor = BorderColor,
-                                focusedTextColor = TextWhite,
-                                unfocusedTextColor = TextWhite,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
                                 cursorColor = BrandBlue
                             ),
                             modifier = Modifier
@@ -716,320 +733,306 @@ fun CreateEventModal(
                         )
                     }
 
-                    // 4. Start Date & Time
+                    // 3. Calendar Date & Time Selector
                     Column {
-                        Text(
-                            text = "Start date & time",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                        SectionLabel(text = "Date & Time")
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedTextField(
-                                value = date,
-                                onValueChange = { date = it },
-                                textStyle = LocalTextStyle.current.copy(
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.sp
-                                ),
-                                placeholder = { Text("e.g. Nov 14, 2026", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = TextMuted, fontSize = 13.sp) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.CalendarToday,
-                                        contentDescription = null,
-                                        tint = TextMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = InputBackground,
-                                    unfocusedContainerColor = InputBackground,
-                                    focusedBorderColor = BrandBlue,
-                                    unfocusedBorderColor = BorderColor,
-                                    focusedTextColor = TextWhite,
-                                    unfocusedTextColor = TextWhite,
-                                    cursorColor = BrandBlue
+                            // Calendar Date Picker Trigger
+                            Surface(
+                                onClick = { showDatePicker = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = InputBackground,
+                                border = BorderStroke(
+                                    if (selectedDateMillis != null) 1.5.dp else 1.dp,
+                                    if (selectedDateMillis != null) BrandBlue else BorderColor
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.15f)
+                                    .defaultMinSize(minHeight = 56.dp)
                                     .testTag("event_date_input")
-                            )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarMonth,
+                                        contentDescription = "Select date",
+                                        tint = BrandBlue,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Date",
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = dateDisplayText.ifBlank { "Select date" },
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = if (dateDisplayText.isNotBlank()) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 14.5.sp,
+                                            color = if (dateDisplayText.isNotBlank()) TextPrimary else TextSecondary.copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
 
-                            OutlinedTextField(
-                                value = time,
-                                onValueChange = { time = it },
-                                textStyle = LocalTextStyle.current.copy(
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.sp
+                            // Time Picker Trigger
+                            Surface(
+                                onClick = { showTimePicker = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = InputBackground,
+                                border = BorderStroke(
+                                    if (selectedHour != null) 1.5.dp else 1.dp,
+                                    if (selectedHour != null) BrandBlue else BorderColor
                                 ),
-                                placeholder = { Text("e.g. 6:30 PM", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = TextMuted, fontSize = 13.sp) },
-                                leadingIcon = {
+                                modifier = Modifier
+                                    .weight(0.85f)
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .testTag("event_time_input")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     Icon(
                                         imageVector = Icons.Default.Schedule,
-                                        contentDescription = null,
-                                        tint = TextMuted,
-                                        modifier = Modifier.size(18.dp)
+                                        contentDescription = "Select time",
+                                        tint = BrandBlue,
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = InputBackground,
-                                    unfocusedContainerColor = InputBackground,
-                                    focusedBorderColor = BrandBlue,
-                                    unfocusedBorderColor = BorderColor,
-                                    focusedTextColor = TextWhite,
-                                    unfocusedTextColor = TextWhite,
-                                    cursorColor = BrandBlue
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("event_time_input")
-                            )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Time",
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            color = TextSecondary
+                                        )
+                                        Text(
+                                            text = timeDisplayText.ifBlank { "Select time" },
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = if (timeDisplayText.isNotBlank()) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 14.5.sp,
+                                            color = if (timeDisplayText.isNotBlank()) TextPrimary else TextSecondary.copy(alpha = 0.8f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        // Quick date helpers
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 8.dp)
+                        // Real quick-select calendar chips (store actual UTC calendar dates)
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 10.dp)
                         ) {
-                            listOf("Today", "Tomorrow", "Next Friday", "Next Saturday").forEach { suggestion ->
+                            items(quickDateOptions) { (label, utcMillis) ->
+                                val isSelected = selectedDateMillis == utcMillis
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = InputBackground,
-                                    modifier = Modifier.clickable { date = suggestion }
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isSelected) AppColors.bgBlueTint else SectionCardBg,
+                                    border = BorderStroke(
+                                        if (isSelected) 1.5.dp else 1.dp,
+                                        if (isSelected) BrandBlue else AppColors.border
+                                    ),
+                                    modifier = Modifier.clickable {
+                                        selectedDateMillis = utcMillis
+                                        if (errorMessage != null) errorMessage = null
+                                    }
                                 ) {
                                     Text(
-                                        text = suggestion,
+                                        text = label,
                                         fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 11.sp,
-                                        color = TextMuted,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        color = if (isSelected) BrandBlue else TextPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    // 5. Location Search
+                    // 4. Location
                     Column {
-                        Text(
-                            text = "Location",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-
+                        SectionLabel(text = "Location")
                         LocationSearch(
                             value = location,
                             onChangeText = { location = it },
                             onSelect = { location = it },
                             userFallbackLocation = userFallbackLocation
                         )
-
-                        Text(
-                            text = "You can type manually even if location search does not work.",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 12.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
                     }
 
-                    // 6. Audience / Visibility (Public events only)
+                    // 5. Where to Show (Public events only — clean selector, zero instructions)
                     if (groupId == null) {
                         Column {
-                            Text(
-                                text = "Where to show event",
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = TextMuted,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
+                            SectionLabel(text = "Where to Show")
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                // Country-level card (Targeted to user's country from profile)
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (visibility == "targeted") BrandBlue.copy(alpha = 0.12f) else SectionCardBg
-                                    ),
-                                    border = CardDefaults.outlinedCardBorder().copy(
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                if (visibility == "targeted") BrandBlue else BorderColor,
-                                                if (visibility == "targeted") BrandBlue else BorderColor
-                                            )
-                                        )
+                                val isCountrySelected = visibility == "targeted"
+                                val isWorldwideSelected = visibility == "worldwide"
+
+                                // Across User's Country
+                                Surface(
+                                    onClick = { visibility = "targeted" },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isCountrySelected) BrandBlue.copy(alpha = 0.12f) else SectionCardBg,
+                                    border = BorderStroke(
+                                        if (isCountrySelected) 1.5.dp else 1.dp,
+                                        if (isCountrySelected) BrandBlue else BorderColor
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable { visibility = "targeted" }
+                                        .defaultMinSize(minHeight = 56.dp)
                                         .testTag("audience_country_btn")
                                 ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(userCountry.flag, fontFamily = InterFontFamily, fontSize = 18.sp)
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Across ${userCountry.name}",
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
-                                                color = TextWhite
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         Text(
-                                            text = "Show across ${userCountry.name} users based on your profile location.",
+                                            text = userCountry.flag,
+                                            fontSize = 18.sp
+                                        )
+                                        Text(
+                                            text = "Across ${userCountry.name}",
                                             fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 12.sp,
-                                            color = TextMuted
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp,
+                                            color = if (isCountrySelected) BrandBlue else TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                    }
-                                }
-
-                                // Worldwide card
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = if (visibility == "worldwide") BrandBlue.copy(alpha = 0.12f) else SectionCardBg
-                                    ),
-                                    border = CardDefaults.outlinedCardBorder().copy(
-                                        brush = Brush.linearGradient(
-                                            listOf(
-                                                if (visibility == "worldwide") BrandBlue else BorderColor,
-                                                if (visibility == "worldwide") BrandBlue else BorderColor
-                                            )
-                                        )
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { visibility = "worldwide" }
-                                        .testTag("audience_worldwide_btn")
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (isCountrySelected) {
                                             Icon(
-                                                imageVector = Icons.Default.Public,
-                                                contentDescription = null,
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Selected",
                                                 tint = BrandBlue,
                                                 modifier = Modifier.size(18.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "Worldwide",
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp,
-                                                color = TextWhite
-                                            )
                                         }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "Country rule ignored — visible to any user from any country.",
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 12.sp,
-                                            color = TextMuted
-                                        )
                                     }
                                 }
-                            }
 
-                            if (visibility == "targeted") {
-                                Text(
-                                    text = "Your host country is ${userCountry.name} (from your profile). This event will be displayed to users in ${userCountry.name}.",
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 12.sp,
-                                    fontStyle = FontStyle.Italic,
-                                    color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
-                            } else {
-                                Text(
-                                    text = "Worldwide event: Any user from any country can see and join this event.",
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 12.sp,
-                                    fontStyle = FontStyle.Italic,
-                                    color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
+                                // Worldwide
+                                Surface(
+                                    onClick = { visibility = "worldwide" },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isWorldwideSelected) BrandBlue.copy(alpha = 0.12f) else SectionCardBg,
+                                    border = BorderStroke(
+                                        if (isWorldwideSelected) 1.5.dp else 1.dp,
+                                        if (isWorldwideSelected) BrandBlue else BorderColor
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .testTag("audience_worldwide_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Public,
+                                            contentDescription = null,
+                                            tint = if (isWorldwideSelected) BrandBlue else TextSecondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "Worldwide",
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp,
+                                            color = if (isWorldwideSelected) BrandBlue else TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isWorldwideSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = "Selected",
+                                                tint = BrandBlue,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // 7. Description Input
+                    // 6. Description
                     Column {
-                        Text(
-                            text = "Description",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
+                        SectionLabel(text = "Description")
                         OutlinedTextField(
                             value = desc,
                             onValueChange = { desc = it },
                             textStyle = LocalTextStyle.current.copy(
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 14.sp
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
                             ),
-                            placeholder = { Text("Tell people more about this event...", fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = TextMuted, fontSize = 14.sp) },
-                            shape = RoundedCornerShape(12.dp),
+                            placeholder = {
+                                Text(
+                                    text = "About this event",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextSecondary.copy(alpha = 0.75f),
+                                    fontSize = 14.5.sp
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
                             minLines = 4,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = InputBackground,
                                 unfocusedContainerColor = InputBackground,
                                 focusedBorderColor = BrandBlue,
                                 unfocusedBorderColor = BorderColor,
-                                focusedTextColor = TextWhite,
-                                unfocusedTextColor = TextWhite,
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
                                 cursorColor = BrandBlue
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 120.dp)
+                                .heightIn(min = 116.dp)
                                 .testTag("event_desc_input")
-                        )
-                        Text(
-                            text = "Add important details like dress code, speakers, link, or agenda.",
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 12.sp,
-                            color = TextMuted,
-                            modifier = Modifier.padding(top = 6.dp)
                         )
                     }
 
-                    // 8. Organizer Card
-                    Card(
+                    // 7. Organizer Card
+                    Surface(
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = SectionCardBg),
-                        border = CardDefaults.outlinedCardBorder().copy(brush = Brush.linearGradient(listOf(BorderColor, BorderColor))),
+                        color = SectionCardBg,
+                        border = BorderStroke(1.dp, BorderColor),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1053,39 +1056,39 @@ fun CreateEventModal(
                                     text = currentUser.name.ifBlank { "Feathered User" },
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    color = TextWhite,
+                                    fontSize = 15.5.sp,
+                                    color = TextPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Event organizer",
+                                    text = "Event Organizer",
                                     fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
+                                    fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp,
-                                    color = TextMuted
+                                    color = TextSecondary
                                 )
                             }
                         }
                     }
 
-                    // 9. Bottom Submit Button
+                    // 8. Bottom Submit Button
                     Button(
                         onClick = { submitEvent() },
                         enabled = !isUploading,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BrandBlue,
                             disabledContainerColor = AppColors.bgChip
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(52.dp)
                             .testTag("create_event_bottom_btn")
                     ) {
                         if (isUploading) {
                             CircularProgressIndicator(
-                                color = TextMuted,
+                                color = TextSecondary,
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
@@ -1093,15 +1096,15 @@ fun CreateEventModal(
                             Text(
                                 text = "Creating...",
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                color = TextMuted
+                                color = TextSecondary
                             )
                         } else {
                             Text(
                                 text = "Create Event",
                                 fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = Color.White
                             )
@@ -1113,4 +1116,146 @@ fun CreateEventModal(
             }
         }
     }
+
+    // Native Material 3 Calendar Date Picker Dialog
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = selectedDateMillis ?: utcMidnightMillisForOffsetDays(0)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { picked ->
+                            selectedDateMillis = picked
+                            if (errorMessage != null) errorMessage = null
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text(
+                        text = "Confirm",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = BrandBlue
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text(
+                        text = "Cancel",
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondary
+                    )
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                showModeToggle = true
+            )
+        }
+    }
+
+    // Native Material 3 Time Picker Dialog (supports Dial + Keyboard Input toggle)
+    if (showTimePicker) {
+        val nowCal = remember { Calendar.getInstance() }
+        val timePickerState = rememberTimePickerState(
+            initialHour = selectedHour ?: nowCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = selectedMinute ?: 0,
+            is24Hour = false
+        )
+        Dialog(onDismissRequest = { showTimePicker = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SectionCardBg,
+                tonalElevation = 6.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Select Time",
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = TextPrimary
+                        )
+                        IconButton(onClick = { useKeyboardTimeInput = !useKeyboardTimeInput }) {
+                            Icon(
+                                imageVector = if (useKeyboardTimeInput) Icons.Default.Schedule else Icons.Default.Keyboard,
+                                contentDescription = if (useKeyboardTimeInput) "Switch to clock dial" else "Switch to keyboard input",
+                                tint = BrandBlue
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    if (useKeyboardTimeInput) {
+                        TimeInput(state = timePickerState)
+                    } else {
+                        TimePicker(state = timePickerState)
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showTimePicker = false }) {
+                            Text(
+                                text = "Cancel",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                selectedHour = timePickerState.hour
+                                selectedMinute = timePickerState.minute
+                                if (errorMessage != null) errorMessage = null
+                                showTimePicker = false
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue)
+                        ) {
+                            Text(
+                                text = "Confirm",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        fontFamily = InterFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 15.sp,
+        letterSpacing = (-0.1).sp,
+        color = TextPrimary,
+        modifier = Modifier.padding(bottom = 8.dp)
+    )
 }

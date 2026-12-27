@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.unera.social.ui.components.VerifiedBadge
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +38,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import coil.compose.AsyncImage
+import com.unera.social.data.FeatheredMediaCache
+import com.unera.social.data.MusicPlaybackUtils
 import com.unera.social.model.Album
 import com.unera.social.model.AlbumTrackInput
 import com.unera.social.model.AudioTrack
@@ -44,6 +48,9 @@ import com.unera.social.model.User
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 
 private const val DEFAULT_MUSIC_COVER = "https://media.featheredsocial.site/task_01kftb3024ed7bm84gy6j485fh_1769336848_img_0.webp"
 
@@ -69,10 +76,14 @@ fun MusicSystemScreen(
     uploadProgress: Int?,
     uploadStatus: String?,
     isLoading: Boolean = false,
+    downloadingTrackId: String? = null,
+    downloadProgress: Int = 0,
+    downloadedTrackIds: Set<String> = emptySet(),
     onRefresh: () -> Unit = {},
     onPlayTrack: (AudioTrack) -> Unit,
     onTogglePlay: () -> Unit,
     onToggleLikeTrack: (String) -> Unit,
+    onDownloadSong: (String) -> Unit = {},
     onUploadSong: (title: String, artist: String, genre: String, album: String, coverUrl: String, audioUrl: String) -> Unit,
     onPublishSingle: ((title: String, artist: String, genre: String, album: String, coverUri: Uri, audioUri: Uri) -> Unit)? = null,
     onPublishAlbum: ((albumTitle: String, artist: String, genre: String, sharedCoverUri: Uri, tracks: List<AlbumTrackInput>) -> Unit)? = null,
@@ -155,10 +166,12 @@ fun MusicSystemScreen(
         list
     }
 
-    // Sections for the feed
-    val trendingSongs = remember(songs) { songs.sortedByDescending { it.stats.plays }.take(10) }
+    // Sections for the feed (deterministic & backed by live play counts)
+    val trendingSongs = remember(songs, trackPlays) {
+        songs.sortedByDescending { MusicPlaybackUtils.resolveSongPlays(it, trackPlays) }.take(10)
+    }
     val handpickedGems = remember(songs) { songs.sortedByDescending { it.stats.likes }.take(10) }
-    val bestPicks = remember(songs) { songs.shuffled().take(10) }
+    val bestPicks = remember(songs) { MusicPlaybackUtils.computeBestPicks(songs, 10) }
     val freshReleases = remember(songs) { songs.takeLast(10).reversed() }
 
     fun playSongItem(song: Song) {
@@ -195,7 +208,7 @@ fun MusicSystemScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Back button
+                    // Back button (48.dp touch target)
                     IconButton(
                         onClick = {
                             if (activeView != MusicView.MUSIC) {
@@ -205,20 +218,25 @@ fun MusicSystemScreen(
                                 onBack()
                             }
                         },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(AppColors.headerIconBg)
+                        modifier = Modifier.testTag("music_back_button")
                     ) {
-                        Icon(
-                            imageVector = FeatheredIcons.BackChevron,
-                            contentDescription = "Back",
-                            tint = AppColors.headerIconTint,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(AppColors.headerIconBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = FeatheredIcons.BackChevron,
+                                contentDescription = "Back",
+                                tint = AppColors.headerIconTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
 
-                    // Tabs
+                    // Tabs (single-line, never wrapping vertically)
                     ScrollableTabRow(
                         selectedTabIndex = when (activeView) {
                             MusicView.MUSIC -> 0
@@ -238,6 +256,8 @@ fun MusicSystemScreen(
                             text = {
                                 Text(
                                     text = "MUSIC",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp,
@@ -256,6 +276,8 @@ fun MusicSystemScreen(
                             text = {
                                 Text(
                                     text = "ALBUMS",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp,
@@ -274,6 +296,8 @@ fun MusicSystemScreen(
                             text = {
                                 Text(
                                     text = "STUDIO",
+                                    maxLines = 1,
+                                    softWrap = false,
                                     fontFamily = InterFontFamily,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 13.sp,
@@ -293,6 +317,8 @@ fun MusicSystemScreen(
                                 text = {
                                     Text(
                                         text = "ARTIST",
+                                        maxLines = 1,
+                                        softWrap = false,
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 13.sp,
@@ -345,10 +371,14 @@ fun MusicSystemScreen(
                             }
                         },
                         isLoading = isLoading,
+                        downloadingTrackId = downloadingTrackId,
+                        downloadProgress = downloadProgress,
+                        downloadedTrackIds = downloadedTrackIds,
                         onRefresh = onRefresh,
                         onPlaySong = { playSongItem(it) },
                         onTogglePlay = onTogglePlay,
                         onToggleLikeSong = { onToggleLikeTrack(it.id) },
+                        onDownloadSong = onDownloadSong,
                         onOpenStudio = { activeView = MusicView.DASHBOARD },
                         onOpenAlbums = { activeView = MusicView.ALBUMS },
                         onArtistClick = { artistId ->
@@ -379,12 +409,17 @@ fun MusicSystemScreen(
                             currentTrack = currentTrack,
                             isPlaying = isPlaying,
                             likedTrackKeys = likedTrackKeys,
+                            trackPlays = trackPlays,
+                            downloadingTrackId = downloadingTrackId,
+                            downloadProgress = downloadProgress,
+                            downloadedTrackIds = downloadedTrackIds,
                             onPlaySong = { playSongItem(it) },
                             onPlayAll = {
                                 val first = selectedAlbum.songs.firstOrNull()
                                 if (first != null) playSongItem(first)
                             },
                             onToggleLikeSong = { onToggleLikeTrack(it.id) },
+                            onDownloadSong = onDownloadSong,
                             onBackToAlbums = { activeView = MusicView.ALBUMS },
                             onArtistClick = { artistId ->
                                 if (artistId > 0L) onProfileClick(artistId)
@@ -441,8 +476,13 @@ fun MusicSystemScreen(
                         artistUser = artistUser,
                         artistSongs = artistSongs,
                         likedTrackKeys = likedTrackKeys,
+                        trackPlays = trackPlays,
+                        downloadingTrackId = downloadingTrackId,
+                        downloadProgress = downloadProgress,
+                        downloadedTrackIds = downloadedTrackIds,
                         onPlaySong = { playSongItem(it) },
                         onToggleLikeSong = { onToggleLikeTrack(it.id) },
+                        onDownloadSong = onDownloadSong,
                         onBack = { activeView = MusicView.MUSIC }
                     )
                 }
@@ -471,68 +511,77 @@ private fun MusicFeedContent(
     likedTrackKeys: Set<String>,
     trackPlays: Map<String, Long>,
     isLoading: Boolean = false,
+    downloadingTrackId: String? = null,
+    downloadProgress: Int = 0,
+    downloadedTrackIds: Set<String> = emptySet(),
     onRefresh: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectGenre: (String) -> Unit,
     onPlaySong: (Song) -> Unit,
     onTogglePlay: () -> Unit,
     onToggleLikeSong: (Song) -> Unit,
+    onDownloadSong: (String) -> Unit = {},
     onOpenStudio: () -> Unit,
     onOpenAlbums: () -> Unit,
     onArtistClick: (Long) -> Unit
 ) {
-    val genres = listOf("Bongo Fleva", "Amapiano", "Afrobeats", "Hip Hop", "RnB", "Gospel")
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val genres = remember { listOf("Bongo Fleva", "Amapiano", "Afrobeats", "Hip Hop", "RnB", "Gospel") }
+
+    // Progressive infinite scroll window (15 items per batch — keeps off-screen covers at 0 KB)
+    var visibleAllSongsCount by remember(allSongs.size) {
+        mutableIntStateOf(minOf(15, allSongs.size))
+    }
+    var visibleFilteredCount by remember(filteredSongs.size, searchQuery, selectedGenre) {
+        mutableIntStateOf(minOf(15, filteredSongs.size))
+    }
+
+    val isFiltering = searchQuery.isNotBlank() || selectedGenre != null
+
+    LaunchedEffect(listState, isFiltering, allSongs.size, filteredSongs.size) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val totalItems = layout.totalItemsCount
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems > 0 && lastVisible >= totalItems - 4
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (isFiltering) {
+                    if (visibleFilteredCount < filteredSongs.size) {
+                        visibleFilteredCount = MusicPlaybackUtils.nextVisibleCount(visibleFilteredCount, filteredSongs.size, 15)
+                    }
+                } else {
+                    if (visibleAllSongsCount < allSongs.size) {
+                        visibleAllSongsCount = MusicPlaybackUtils.nextVisibleCount(visibleAllSongsCount, allSongs.size, 15)
+                    }
+                }
+            }
+    }
+
+    val visibleFilteredSongs = remember(filteredSongs, visibleFilteredCount) {
+        filteredSongs.take(visibleFilteredCount)
+    }
+    val visibleAllSongs = remember(allSongs, visibleAllSongsCount) {
+        allSongs.take(visibleAllSongsCount)
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 80.dp),
+        contentPadding = PaddingValues(bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // Entertainment Header (Flat Facebook Style)
-        item {
+        // Clean Discovery Header (no "F-Music" text or squeezed vertical Studio button)
+        item(key = "music_header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                // Header title & studio button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "F-Music",
-                            color = AppColors.textPrimary,
-                            fontSize = 28.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Discover trending sounds, creators and fresh vibes",
-                            color = AppColors.textSecondary,
-                            fontSize = 13.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Normal
-                        )
-                    }
-
-                    Button(
-                        onClick = onOpenStudio,
-                        shape = RoundedCornerShape(20.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AppColors.primaryBlue,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("Studio", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
                 // Search input bar
                 OutlinedTextField(
                     value = searchQuery,
@@ -546,6 +595,10 @@ private fun MusicFeedContent(
                         if (searchQuery.isNotBlank()) {
                             IconButton(onClick = { onSearchQueryChange("") }) {
                                 Icon(imageVector = Icons.Default.Close, contentDescription = "Clear", tint = AppColors.textMuted)
+                            }
+                        } else {
+                            IconButton(onClick = onRefresh) {
+                                Icon(imageVector = Icons.Default.Refresh, contentDescription = "Refresh songs", tint = AppColors.textMuted)
                             }
                         }
                     },
@@ -577,15 +630,43 @@ private fun MusicFeedContent(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Quick Action Circles
+                // Quick Action Circles (all wired to real actions — zero dead ends)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceAround
                 ) {
-                    QuickActionItem(icon = Icons.Default.BarChart, label = "Charts", onClick = {})
-                    QuickActionItem(icon = Icons.Default.Album, label = "Albums", onClick = onOpenAlbums)
-                    QuickActionItem(icon = Icons.Default.QueueMusic, label = "Playlists", onClick = {})
-                    QuickActionItem(icon = Icons.Default.Category, label = "Genres", onClick = {})
+                    QuickActionItem(
+                        icon = Icons.Default.Whatshot,
+                        label = "Trending",
+                        onClick = {
+                            if (searchQuery.isNotBlank()) onSearchQueryChange("")
+                            coroutineScope.launch {
+                                val targetIndex = if (currentTrack != null) 2 else 1
+                                listState.animateScrollToItem(targetIndex)
+                            }
+                        }
+                    )
+                    QuickActionItem(
+                        icon = Icons.Default.Album,
+                        label = "Albums",
+                        onClick = onOpenAlbums
+                    )
+                    QuickActionItem(
+                        icon = Icons.Default.BarChart,
+                        label = "Charts",
+                        onClick = {
+                            if (searchQuery.isNotBlank()) onSearchQueryChange("")
+                            coroutineScope.launch {
+                                val targetIndex = if (currentTrack != null) 6 else 5
+                                listState.animateScrollToItem(targetIndex)
+                            }
+                        }
+                    )
+                    QuickActionItem(
+                        icon = Icons.Default.CloudUpload,
+                        label = "Upload",
+                        onClick = onOpenStudio
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
@@ -595,7 +676,7 @@ private fun MusicFeedContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(genres) { genre ->
+                    items(genres, key = { it }) { genre ->
                         val isSelected = selectedGenre == genre
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -609,7 +690,7 @@ private fun MusicFeedContent(
                                 fontSize = 12.sp,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -620,9 +701,11 @@ private fun MusicFeedContent(
             }
         }
 
-        // Mini Now Playing Strip (if playing) (Flat Facebook Style)
+        // Mini Now Playing Strip (if playing)
         if (currentTrack != null) {
-            item {
+            item(key = "now_playing_strip") {
+                val trackCover = if (currentTrack.cover.isNotBlank()) currentTrack.cover else DEFAULT_MUSIC_COVER
+                val coverRequest = remember(trackCover) { FeatheredMediaCache.buildThumbRequest(context, trackCover) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -642,7 +725,7 @@ private fun MusicFeedContent(
                             modifier = Modifier.weight(1f)
                         ) {
                             AsyncImage(
-                                model = if (currentTrack.cover.isNotBlank()) currentTrack.cover else DEFAULT_MUSIC_COVER,
+                                model = coverRequest,
                                 contentDescription = currentTrack.title,
                                 modifier = Modifier
                                     .size(44.dp)
@@ -675,27 +758,29 @@ private fun MusicFeedContent(
                             }
                         }
 
-                        IconButton(
-                            onClick = onTogglePlay,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(if (isPlaying) AppColors.primaryBlue else AppColors.bgChip)
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = if (isPlaying) Color.White else AppColors.textPrimary
-                            )
+                        IconButton(onClick = onTogglePlay) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlaying) AppColors.primaryBlue else AppColors.bgChip),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = if (isPlaying) Color.White else AppColors.textPrimary
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Feed content: If searching or genre selected, display results grid; else display horizontal rows
-        if (searchQuery.isNotBlank() || selectedGenre != null) {
-            item {
+        // Feed content: Search/Genre filtered results with infinite scroll, or curated discovery + infinite All Songs
+        if (isFiltering) {
+            item(key = "filtered_header") {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
                         text = if (searchQuery.isNotBlank()) "Search Results (${filteredSongs.size})" else "$selectedGenre Tracks (${filteredSongs.size})",
@@ -704,22 +789,45 @@ private fun MusicFeedContent(
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
 
-            items(filteredSongs, key = { it.id }) { song ->
+            items(visibleFilteredSongs, key = { "filtered_${it.id}" }) { song ->
+                val livePlays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
                 SongRowItem(
                     song = song,
+                    livePlays = livePlays,
                     isLiked = "music:${song.id}" in likedTrackKeys,
+                    isDownloading = downloadingTrackId == song.id,
+                    downloadProgress = downloadProgress,
+                    isDownloaded = song.id in downloadedTrackIds,
                     onPlay = { onPlaySong(song) },
                     onToggleLike = { onToggleLikeSong(song) },
+                    onDownload = { onDownloadSong(song.id) },
                     onArtistClick = { onArtistClick(song.uploaderId) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
+
+            if (visibleFilteredCount < filteredSongs.size) {
+                item(key = "filtered_loading_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = AppColors.primaryBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
         } else if (allSongs.isEmpty()) {
-            item {
+            item(key = "empty_catalog") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -804,11 +912,12 @@ private fun MusicFeedContent(
             }
         } else {
             // Horizontal Music Row: Trending
-            item {
+            item(key = "section_trending") {
                 HorizontalMusicSection(
                     title = "Trending",
                     subtitle = "Popular tracks with strong listener momentum",
                     songs = trendingSongs,
+                    trackPlays = trackPlays,
                     badgeText = { index -> if (index == 0) "HOT" else "#${index + 1}" },
                     badgeColor = { index -> if (index == 0) Color(0xFFFF7A00) else Color.Black.copy(alpha = 0.65f) },
                     likedTrackKeys = likedTrackKeys,
@@ -819,11 +928,12 @@ private fun MusicFeedContent(
             }
 
             // Horizontal Music Row: Handpicked Gems
-            item {
+            item(key = "section_gems") {
                 HorizontalMusicSection(
                     title = "Handpicked User Gems",
                     subtitle = "Quality tracks from Feathered creators",
                     songs = handpickedGems,
+                    trackPlays = trackPlays,
                     badgeText = { "GEM" },
                     badgeColor = { Color(0xFF1877F2) },
                     likedTrackKeys = likedTrackKeys,
@@ -834,11 +944,12 @@ private fun MusicFeedContent(
             }
 
             // Horizontal Music Row: Best Picks For You
-            item {
+            item(key = "section_best_picks") {
                 HorizontalMusicSection(
                     title = "Best Picks For You",
                     subtitle = "Balanced by plays, likes, freshness and creator fairness",
                     songs = bestPicks,
+                    trackPlays = trackPlays,
                     badgeText = { "TOP" },
                     badgeColor = { Color(0xFF1877F2) },
                     likedTrackKeys = likedTrackKeys,
@@ -849,11 +960,12 @@ private fun MusicFeedContent(
             }
 
             // Horizontal Music Row: Fresh Releases
-            item {
+            item(key = "section_fresh") {
                 HorizontalMusicSection(
                     title = "Fresh Releases",
                     subtitle = "New music with early listener signals",
                     songs = freshReleases,
+                    trackPlays = trackPlays,
                     badgeText = { "NEW" },
                     badgeColor = { Color(0xFF10B981) },
                     likedTrackKeys = likedTrackKeys,
@@ -863,8 +975,8 @@ private fun MusicFeedContent(
                 )
             }
 
-            // All Songs Ranked List (Rank 1..15)
-            item {
+            // All Songs Ranked List with Infinite Scroll
+            item(key = "section_all_songs_header") {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
                         text = "All Songs",
@@ -874,27 +986,50 @@ private fun MusicFeedContent(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "A fresh ranked mix from all Feathered creators",
+                        text = "A fresh ranked mix from all Feathered creators (${allSongs.size} tracks)",
                         color = AppColors.textSecondary,
                         fontSize = 13.sp,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Normal
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
 
-            itemsIndexed(allSongs.take(20), key = { _, s -> s.id }) { index, song ->
+            itemsIndexed(visibleAllSongs, key = { _, s -> "all_${s.id}" }) { index, song ->
+                val livePlays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
                 SongRankedListItem(
                     index = index + 1,
                     song = song,
+                    livePlays = livePlays,
                     isLiked = "music:${song.id}" in likedTrackKeys,
                     isCurrent = currentTrack?.id == song.id,
+                    isDownloading = downloadingTrackId == song.id,
+                    downloadProgress = downloadProgress,
+                    isDownloaded = song.id in downloadedTrackIds,
                     onPlay = { onPlaySong(song) },
                     onToggleLike = { onToggleLikeSong(song) },
+                    onDownload = { onDownloadSong(song.id) },
                     onArtistClick = { onArtistClick(song.uploaderId) },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+            }
+
+            if (visibleAllSongsCount < allSongs.size) {
+                item(key = "all_songs_loading_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = AppColors.primaryBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -907,7 +1042,12 @@ private fun HeroBannerCard(
     onPlay: () -> Unit,
     onArtistClick: () -> Unit = {}
 ) {
-    val plays = trackPlays["music:${song.id}"] ?: song.stats.plays
+    val context = LocalContext.current
+    val plays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
+    val coverUrl = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER
+    val heroRequest = remember(coverUrl) {
+        FeatheredMediaCache.buildFeedRequest(context, coverUrl, coverUrl, 640)
+    }
 
     Box(
         modifier = Modifier
@@ -917,7 +1057,7 @@ private fun HeroBannerCard(
             .clickable(onClick = onPlay)
     ) {
         AsyncImage(
-            model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
+            model = heroRequest,
             contentDescription = song.title,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
@@ -1069,6 +1209,7 @@ private fun HorizontalMusicSection(
     title: String,
     subtitle: String,
     songs: List<Song>,
+    trackPlays: Map<String, Long>,
     badgeText: (Int) -> String,
     badgeColor: (Int) -> Color,
     likedTrackKeys: Set<String>,
@@ -1103,6 +1244,7 @@ private fun HorizontalMusicSection(
             itemsIndexed(songs, key = { _, s -> s.id }) { index, song ->
                 MusicFeedCard(
                     song = song,
+                    livePlays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays),
                     isLiked = "music:${song.id}" in likedTrackKeys,
                     badge = badgeText(index),
                     badgeColor = badgeColor(index),
@@ -1118,6 +1260,7 @@ private fun HorizontalMusicSection(
 @Composable
 private fun MusicFeedCard(
     song: Song,
+    livePlays: Long,
     isLiked: Boolean,
     badge: String,
     badgeColor: Color,
@@ -1125,6 +1268,10 @@ private fun MusicFeedCard(
     onLike: () -> Unit,
     onArtistClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coverUrl = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER
+    val thumbRequest = remember(coverUrl) { FeatheredMediaCache.buildThumbRequest(context, coverUrl) }
+
     Column(
         modifier = Modifier
             .width(160.dp)
@@ -1138,7 +1285,7 @@ private fun MusicFeedCard(
                 .background(Color(0xFF0B1120))
         ) {
             AsyncImage(
-                model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
+                model = thumbRequest,
                 contentDescription = song.title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -1214,7 +1361,7 @@ private fun MusicFeedCard(
                             modifier = Modifier.size(11.dp)
                         )
                         Text(
-                            text = formatCompactNumber(song.stats.plays),
+                            text = formatCompactNumber(livePlays),
                             color = Color.White,
                             fontSize = 11.sp,
                             fontFamily = InterFontFamily,
@@ -1272,13 +1419,22 @@ private fun MusicFeedCard(
 private fun SongRankedListItem(
     index: Int,
     song: Song,
+    livePlays: Long,
     isLiked: Boolean,
     isCurrent: Boolean,
+    isDownloading: Boolean = false,
+    downloadProgress: Int = 0,
+    isDownloaded: Boolean = false,
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownload: (() -> Unit)? = null,
     onArtistClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val coverUrl = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER
+    val thumbRequest = remember(coverUrl) { FeatheredMediaCache.buildThumbRequest(context, coverUrl) }
+
     Surface(
         onClick = onPlay,
         color = if (isCurrent) AppColors.bgBlueTint else Color.Transparent,
@@ -1286,9 +1442,9 @@ private fun SongRankedListItem(
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "$index",
@@ -1296,12 +1452,12 @@ private fun SongRankedListItem(
                 fontSize = 14.sp,
                 fontFamily = InterFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.width(20.dp),
+                modifier = Modifier.width(22.dp),
                 textAlign = TextAlign.Center
             )
 
             AsyncImage(
-                model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
+                model = thumbRequest,
                 contentDescription = song.title,
                 modifier = Modifier
                     .size(46.dp)
@@ -1319,27 +1475,62 @@ private fun SongRankedListItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = song.artist,
-                    color = AppColors.textSecondary,
-                    fontSize = 12.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clickable(enabled = song.uploaderId > 0L) { onArtistClick() }
-                        .padding(vertical = 2.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = song.artist,
+                        color = AppColors.textSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clickable(enabled = song.uploaderId > 0L) { onArtistClick() }
+                            .padding(vertical = 2.dp)
+                    )
+                    Text(
+                        text = "• ${formatCompactNumber(livePlays)} plays",
+                        color = AppColors.textMuted,
+                        fontSize = 11.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
             }
 
-            Text(
-                text = "${formatCompactNumber(song.stats.plays)} plays",
-                color = AppColors.textSecondary,
-                fontSize = 12.sp,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.Normal
-            )
+            if (onDownload != null) {
+                IconButton(
+                    onClick = onDownload,
+                    enabled = !isDownloading,
+                    modifier = Modifier.testTag("download_song_${song.id}")
+                ) {
+                    when {
+                        isDownloading -> CircularProgressIndicator(
+                            progress = { downloadProgress / 100f },
+                            modifier = Modifier.size(18.dp),
+                            color = AppColors.primaryBlue,
+                            strokeWidth = 2.dp
+                        )
+                        isDownloaded -> Icon(
+                            imageVector = Icons.Default.DownloadDone,
+                            contentDescription = "Downloaded",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download song",
+                            tint = AppColors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
 
             IconButton(onClick = onToggleLike) {
                 Icon(
@@ -1356,12 +1547,21 @@ private fun SongRankedListItem(
 @Composable
 private fun SongRowItem(
     song: Song,
+    livePlays: Long,
     isLiked: Boolean,
+    isDownloading: Boolean = false,
+    downloadProgress: Int = 0,
+    isDownloaded: Boolean = false,
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownload: (() -> Unit)? = null,
     onArtistClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val coverUrl = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER
+    val thumbRequest = remember(coverUrl) { FeatheredMediaCache.buildThumbRequest(context, coverUrl) }
+
     Surface(
         onClick = onPlay,
         color = Color.Transparent,
@@ -1373,7 +1573,7 @@ private fun SongRowItem(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             AsyncImage(
-                model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
+                model = thumbRequest,
                 contentDescription = song.title,
                 modifier = Modifier
                     .size(50.dp)
@@ -1409,14 +1609,42 @@ private fun SongRowItem(
                             .padding(vertical = 2.dp)
                     )
                     Text(
-                        text = " • ${song.genre}",
+                        text = " • ${formatCompactNumber(livePlays)} plays",
                         color = AppColors.textSecondary,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            if (onDownload != null) {
+                IconButton(
+                    onClick = onDownload,
+                    enabled = !isDownloading
+                ) {
+                    when {
+                        isDownloading -> CircularProgressIndicator(
+                            progress = { downloadProgress / 100f },
+                            modifier = Modifier.size(18.dp),
+                            color = AppColors.primaryBlue,
+                            strokeWidth = 2.dp
+                        )
+                        isDownloaded -> Icon(
+                            imageVector = Icons.Default.DownloadDone,
+                            contentDescription = "Downloaded",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download song",
+                            tint = AppColors.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -1442,12 +1670,36 @@ private fun AlbumsListContent(
     onSelectAlbum: (Album) -> Unit,
     onArtistClick: (Long) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    var visibleAlbumsCount by remember(albums.size) { mutableIntStateOf(minOf(12, albums.size)) }
+
+    LaunchedEffect(listState, albums.size) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            val last = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && last >= total - 3
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (visibleAlbumsCount < albums.size) {
+                    visibleAlbumsCount = MusicPlaybackUtils.nextVisibleCount(visibleAlbumsCount, albums.size, 12)
+                }
+            }
+    }
+
+    val featuredAlbums = remember(albums) { albums.take(10) }
+    val visibleAlbums = remember(albums, visibleAlbumsCount) { albums.take(visibleAlbumsCount) }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        item {
+        item(key = "albums_header") {
             Column {
                 Text(
                     text = "Albums",
@@ -1466,19 +1718,20 @@ private fun AlbumsListContent(
             }
         }
 
-        item {
+        item(key = "albums_featured_row") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(albums, key = { it.name }) { album ->
+                items(featuredAlbums, key = { it.name }) { album ->
+                    val coverReq = remember(album.cover) { FeatheredMediaCache.buildThumbRequest(context, album.cover) }
                     Column(
                         modifier = Modifier
                             .width(170.dp)
                             .clickable { onSelectAlbum(album) }
                     ) {
                         AsyncImage(
-                            model = album.cover,
+                            model = coverReq,
                             contentDescription = album.name,
                             modifier = Modifier
                                 .size(170.dp)
@@ -1521,7 +1774,7 @@ private fun AlbumsListContent(
             }
         }
 
-        item {
+        item(key = "albums_all_header") {
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = "All Projects",
@@ -1532,7 +1785,8 @@ private fun AlbumsListContent(
             )
         }
 
-        items(albums, key = { "item_" + it.name }) { album ->
+        items(visibleAlbums, key = { "item_" + it.name }) { album ->
+            val coverReq = remember(album.cover) { FeatheredMediaCache.buildThumbRequest(context, album.cover) }
             Surface(
                 onClick = { onSelectAlbum(album) },
                 color = Color.Transparent,
@@ -1544,7 +1798,7 @@ private fun AlbumsListContent(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     AsyncImage(
-                        model = album.cover,
+                        model = coverReq,
                         contentDescription = album.name,
                         modifier = Modifier
                             .size(60.dp)
@@ -1588,6 +1842,23 @@ private fun AlbumsListContent(
                 }
             }
         }
+
+        if (visibleAlbumsCount < albums.size) {
+            item(key = "albums_loading_more") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = AppColors.primaryBlue,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1601,19 +1872,27 @@ private fun AlbumDetailContent(
     currentTrack: AudioTrack?,
     isPlaying: Boolean,
     likedTrackKeys: Set<String>,
+    trackPlays: Map<String, Long>,
+    downloadingTrackId: String? = null,
+    downloadProgress: Int = 0,
+    downloadedTrackIds: Set<String> = emptySet(),
     onPlaySong: (Song) -> Unit,
     onPlayAll: () -> Unit,
     onToggleLikeSong: (Song) -> Unit,
+    onDownloadSong: (String) -> Unit = {},
     onBackToAlbums: () -> Unit,
     onArtistClick: (Long) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val albumCoverReq = remember(album.cover) { FeatheredMediaCache.buildThumbRequest(context, album.cover) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 80.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Banner (Flat Facebook Style)
-        item {
+        // Banner
+        item(key = "album_banner") {
             Box(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1631,18 +1910,20 @@ private fun AlbumDetailContent(
                         )
                         .padding(16.dp)
                 ) {
-                    IconButton(
-                        onClick = onBackToAlbums,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(AppColors.headerIconBg)
-                    ) {
-                        Icon(
-                            imageVector = FeatheredIcons.BackChevron,
-                            contentDescription = "Back to Albums",
-                            tint = AppColors.headerIconTint
-                        )
+                    IconButton(onClick = onBackToAlbums) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(AppColors.headerIconBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = FeatheredIcons.BackChevron,
+                                contentDescription = "Back to Albums",
+                                tint = AppColors.headerIconTint
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1652,7 +1933,7 @@ private fun AlbumDetailContent(
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         AsyncImage(
-                            model = album.cover,
+                            model = albumCoverReq,
                             contentDescription = album.name,
                             modifier = Modifier
                                 .size(110.dp)
@@ -1712,81 +1993,22 @@ private fun AlbumDetailContent(
 
         // Track items
         itemsIndexed(album.songs, key = { _, s -> s.id }) { index, song ->
-            val isCurrent = currentTrack?.id == song.id
-            Surface(
-                onClick = { onPlaySong(song) },
-                color = if (isCurrent) AppColors.bgBlueTint else Color.Transparent,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "${index + 1}",
-                        color = AppColors.textSecondary,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.width(20.dp),
-                        textAlign = TextAlign.Center
-                    )
-
-                    AsyncImage(
-                        model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
-                        contentDescription = song.title,
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = song.title,
-                            color = AppColors.textPrimary,
-                            fontSize = 15.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = song.artist,
-                            color = AppColors.textSecondary,
-                            fontSize = 12.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .clickable(enabled = song.uploaderId > 0L) { onArtistClick(song.uploaderId) }
-                                .padding(vertical = 2.dp)
-                        )
-                    }
-
-                    Text(
-                        text = song.duration,
-                        color = AppColors.textSecondary,
-                        fontSize = 13.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.Normal
-                    )
-
-                    IconButton(onClick = { onToggleLikeSong(song) }) {
-                        Icon(
-                            imageVector = if ("music:${song.id}" in likedTrackKeys) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Like",
-                            tint = if ("music:${song.id}" in likedTrackKeys) Color(0xFFFF4D8D) else AppColors.textSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
+            val livePlays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
+            SongRankedListItem(
+                index = index + 1,
+                song = song,
+                livePlays = livePlays,
+                isLiked = "music:${song.id}" in likedTrackKeys,
+                isCurrent = currentTrack?.id == song.id,
+                isDownloading = downloadingTrackId == song.id,
+                downloadProgress = downloadProgress,
+                isDownloaded = song.id in downloadedTrackIds,
+                onPlay = { onPlaySong(song) },
+                onToggleLike = { onToggleLikeSong(song) },
+                onDownload = { onDownloadSong(song.id) },
+                onArtistClick = { onArtistClick(song.uploaderId) },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
         }
     }
 }
@@ -1805,17 +2027,44 @@ private fun CreatorStudioDashboard(
     onPlaySong: (Song) -> Unit,
     onDeleteSong: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    var visibleCatalogCount by remember(userSongs.size) { mutableIntStateOf(minOf(15, userSongs.size)) }
+
+    LaunchedEffect(listState, userSongs.size) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            val last = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && last >= total - 3
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (visibleCatalogCount < userSongs.size) {
+                    visibleCatalogCount = MusicPlaybackUtils.nextVisibleCount(visibleCatalogCount, userSongs.size, 15)
+                }
+            }
+    }
+
     val totalLikes = remember(userSongs) {
         userSongs.sumOf { it.stats.likes }
     }
+    val liveCreatorPlays = remember(userSongs, trackPlays, currentUser.id) {
+        MusicPlaybackUtils.computeCreatorTotalPlays(userSongs, currentUser.id, trackPlays)
+    }
+    val visibleUserSongs = remember(userSongs, visibleCatalogCount) {
+        userSongs.take(visibleCatalogCount)
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Banner (Flat Facebook Style)
-        item {
+        // Banner
+        item(key = "studio_banner") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1857,8 +2106,8 @@ private fun CreatorStudioDashboard(
             }
         }
 
-        // Metrics Row
-        item {
+        // Metrics Row (strictly live counts — zero fake defaults)
+        item(key = "studio_metrics") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1873,7 +2122,7 @@ private fun CreatorStudioDashboard(
 
                 MetricStatCard(
                     title = "Total Plays",
-                    value = formatCompactNumber(myTotalPlays),
+                    value = formatCompactNumber(liveCreatorPlays),
                     icon = Icons.Default.PlayCircle,
                     iconTint = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF07E8F8),
                     modifier = Modifier.weight(1f)
@@ -1890,7 +2139,7 @@ private fun CreatorStudioDashboard(
         }
 
         // Catalog Header
-        item {
+        item(key = "studio_catalog_header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1902,7 +2151,7 @@ private fun CreatorStudioDashboard(
         }
 
         if (userSongs.isEmpty()) {
-            item {
+            item(key = "studio_empty") {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = "No uploads yet. Tap 'Upload New Content' above to distribute your first song!",
@@ -1915,8 +2164,11 @@ private fun CreatorStudioDashboard(
                 }
             }
         } else {
-            items(userSongs, key = { it.id }) { song ->
-                val plays = trackPlays["music:${song.id}"] ?: song.stats.plays
+            items(visibleUserSongs, key = { it.id }) { song ->
+                val plays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
+                val coverUrl = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER
+                val thumbReq = remember(coverUrl) { FeatheredMediaCache.buildThumbRequest(context, coverUrl) }
+
                 Surface(
                     onClick = { onPlaySong(song) },
                     color = Color.Transparent,
@@ -1928,7 +2180,7 @@ private fun CreatorStudioDashboard(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         AsyncImage(
-                            model = if (song.cover.isNotBlank()) song.cover else DEFAULT_MUSIC_COVER,
+                            model = thumbReq,
                             contentDescription = song.title,
                             modifier = Modifier
                                 .size(46.dp)
@@ -1946,17 +2198,31 @@ private fun CreatorStudioDashboard(
                             Text("${song.stats.likes} likes", color = AppColors.textSecondary, fontSize = 11.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal)
                         }
 
-                        IconButton(
-                            onClick = { onDeleteSong(song.id) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
+                        IconButton(onClick = { onDeleteSong(song.id) }) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
                                 contentDescription = "Delete",
                                 tint = AppColors.dangerText,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
+                    }
+                }
+            }
+
+            if (visibleCatalogCount < userSongs.size) {
+                item(key = "studio_loading_more") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = AppColors.primaryBlue,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -2076,7 +2342,7 @@ private fun UploadSongStudio(
 
                 Column {
                     Text("Creator Upload Studio", color = AppColors.textPrimary, fontSize = 22.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
-                    Text("Distribute high-fidelity singles or albums to F-Music", color = AppColors.textSecondary, fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal)
+                    Text("Distribute high-fidelity singles or albums", color = AppColors.textSecondary, fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal)
                 }
             }
         }
@@ -2284,7 +2550,7 @@ private fun UploadSongStudio(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Cover photo is required to publish music on F-Music",
+                                    text = "Cover photo is required to publish music",
                                     color = AppColors.dangerText.copy(alpha = 0.9f),
                                     fontSize = 12.sp,
                                     fontFamily = InterFontFamily,
@@ -2662,7 +2928,7 @@ private fun UploadSongStudio(
                         Icon(imageVector = Icons.Default.CloudUpload, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (mode == "single") "Publish Single to F-Music" else "Publish Album (${albumTracksList.size} Tracks)",
+                            if (mode == "single") "Publish Single" else "Publish Album (${albumTracksList.size} Tracks)",
                             fontSize = 15.sp,
                             fontFamily = InterFontFamily,
                             fontWeight = FontWeight.Medium
@@ -2682,26 +2948,33 @@ private fun ArtistProfileReleasesContent(
     artistUser: User?,
     artistSongs: List<Song>,
     likedTrackKeys: Set<String>,
+    trackPlays: Map<String, Long>,
+    downloadingTrackId: String? = null,
+    downloadProgress: Int = 0,
+    downloadedTrackIds: Set<String> = emptySet(),
     onPlaySong: (Song) -> Unit,
     onToggleLikeSong: (Song) -> Unit,
+    onDownloadSong: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val artistName = artistUser?.name ?: "Artist"
-    val artistAvatar = artistUser?.profileImageUrl ?: "https://images.unsplash.com/photo-1514525253440-b393452e8d26?w=400"
+    val artistAvatar = artistUser?.profileImageUrl ?: DEFAULT_MUSIC_COVER
+    val avatarReq = remember(artistAvatar) { FeatheredMediaCache.buildThumbRequest(context, artistAvatar) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 80.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "artist_banner") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(220.dp)
             ) {
                 AsyncImage(
-                    model = "https://images.unsplash.com/photo-1514525253440-b393452e8d26?w=1200",
+                    model = avatarReq,
                     contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -2719,13 +2992,17 @@ private fun ArtistProfileReleasesContent(
 
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .padding(16.dp)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.6f))
+                    modifier = Modifier.padding(12.dp)
                 ) {
-                    Icon(imageVector = FeatheredIcons.BackChevron, contentDescription = "Back", tint = Color.White)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.6f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(imageVector = FeatheredIcons.BackChevron, contentDescription = "Back", tint = Color.White)
+                    }
                 }
 
                 Row(
@@ -2736,7 +3013,7 @@ private fun ArtistProfileReleasesContent(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     AsyncImage(
-                        model = artistAvatar,
+                        model = avatarReq,
                         contentDescription = artistName,
                         modifier = Modifier
                             .size(70.dp)
@@ -2754,7 +3031,7 @@ private fun ArtistProfileReleasesContent(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${artistSongs.size} releases on F-Music",
+                            text = "${artistSongs.size} releases",
                             color = Color(0xFFE2E8F0),
                             fontSize = 13.sp,
                             fontFamily = InterFontFamily,
@@ -2765,7 +3042,7 @@ private fun ArtistProfileReleasesContent(
             }
         }
 
-        item {
+        item(key = "artist_releases_header") {
             Text(
                 text = "Popular Releases",
                 color = AppColors.textPrimary,
@@ -2777,13 +3054,19 @@ private fun ArtistProfileReleasesContent(
         }
 
         itemsIndexed(artistSongs, key = { _, s -> s.id }) { index, song ->
+            val livePlays = MusicPlaybackUtils.resolveSongPlays(song, trackPlays)
             SongRankedListItem(
                 index = index + 1,
                 song = song,
+                livePlays = livePlays,
                 isLiked = "music:${song.id}" in likedTrackKeys,
                 isCurrent = false,
+                isDownloading = downloadingTrackId == song.id,
+                downloadProgress = downloadProgress,
+                isDownloaded = song.id in downloadedTrackIds,
                 onPlay = { onPlaySong(song) },
                 onToggleLike = { onToggleLikeSong(song) },
+                onDownload = { onDownloadSong(song.id) },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
         }

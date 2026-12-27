@@ -388,7 +388,11 @@ fun FeatheredApp(
                             downloadProgress = uiState.downloadProgress,
                             downloadToast = uiState.downloadToast,
                             uploaderProfile = uiState.users.find { it.id == uiState.currentAudioTrack?.uploaderId },
-                            totalPlays = uiState.trackPlays["music:${uiState.currentAudioTrack?.id}"] ?: 0L,
+                            totalPlays = uiState.currentAudioTrack?.let { active ->
+                                uiState.trackPlays["music:${active.id}"]
+                                    ?: uiState.songs.find { it.id == active.id }?.stats?.plays
+                                    ?: 0L
+                            } ?: 0L,
                             onTogglePlay = { viewModel.togglePlayAudio() },
                             onNext = { viewModel.nextTrack() },
                             onPrevious = { viewModel.prevTrack() },
@@ -402,6 +406,8 @@ fun FeatheredApp(
                             onToggleRepeat = { viewModel.toggleRepeat() },
                             onVolumeChange = { viewModel.setAudioVolume(it) },
                             onDownload = { uiState.currentAudioTrack?.let { viewModel.downloadTrack(it.id) } },
+                            onTrackStarted = { viewModel.recordTrackPlayStarted(it) },
+                            onPlaybackProgress = { posSec, durSec -> viewModel.syncAudioPlaybackState(posSec, durSec) },
                             onOpenDiscussions = { uiState.currentAudioTrack?.let { viewModel.openSongDiscussions(it) } },
                             onOpenShare = { uiState.currentAudioTrack?.let { viewModel.openShareTrack(it) } },
                             onArtistClick = { artistId ->
@@ -972,10 +978,14 @@ fun FeatheredApp(
                         uploadProgress = uiState.songUploadProgress,
                         uploadStatus = uiState.songUploadStatus,
                         isLoading = uiState.isSongsLoading,
-                        onRefresh = { viewModel.refreshLiveSongs() },
+                        downloadingTrackId = uiState.downloadingTrackId,
+                        downloadProgress = uiState.downloadProgress,
+                        downloadedTrackIds = uiState.downloadedTrackIds,
+                        onRefresh = { viewModel.refreshLiveSongs(force = true) },
                         onPlayTrack = { viewModel.playTrack(it) },
                         onTogglePlay = { viewModel.togglePlayAudio() },
                         onToggleLikeTrack = { viewModel.toggleLikeTrack(it) },
+                        onDownloadSong = { viewModel.downloadTrack(it) },
                         onUploadSong = { title, artist, genre, album, cover, audio ->
                             if (uiState.isGuest) viewModel.openAuth("login")
                             else viewModel.uploadSong(title, artist, genre, album, cover, audio)
