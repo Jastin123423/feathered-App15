@@ -511,7 +511,8 @@ object PostsApiService {
         background: String? = null,
         taggedUsers: List<Long> = emptyList(),
         type: String? = null,
-        visibility: String = "public"
+        visibility: String = "public",
+        linkPreview: LinkPreview? = null
     ): Post? = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
@@ -609,6 +610,14 @@ object PostsApiService {
                 if (!feeling.isNullOrBlank()) put("feeling", feeling)
                 if (!location.isNullOrBlank()) put("location", location)
                 val isMedia = mediaUrls.isNotEmpty() || !mediaUrl.isNullOrBlank() || type == "video" || type == "image"
+                if (!isMedia && linkPreview != null) {
+                    put("link_preview", LinkPreviewService.toJsonObject(linkPreview))
+                    put("link_url", linkPreview.url)
+                    put("link_title", linkPreview.title)
+                    put("link_description", linkPreview.description)
+                    if (!linkPreview.image.isNullOrBlank()) put("link_image", linkPreview.image)
+                    put("link_domain", linkPreview.domain)
+                }
                 val cleanBackground = if (isMedia) null else background?.takeIf {
                     it.isNotBlank() && !it.startsWith("style:none") && !it.equals("none", ignoreCase = true) && !it.equals("null", ignoreCase = true)
                 }
@@ -1351,6 +1360,8 @@ object PostsApiService {
             ?: product?.location?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: syncedEvent?.location?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
 
+        val parsedLinkPreview = extractLinkPreview(obj, rawObj, metaObj)
+
         return Post(
             id = id,
             author = author,
@@ -1378,6 +1389,7 @@ object PostsApiService {
             song = song,
             story = story,
             sharedPost = sharedPost,
+            linkPreview = parsedLinkPreview,
             isSponsored = isSponsored,
             sponsoredHeadline = sponsoredHeadline,
             sponsoredCtaText = sponsoredCtaText,
@@ -1618,6 +1630,8 @@ object PostsApiService {
         val parsedMyReaction = rawMyReact ?: if (parsedIsLikedFlag) "like" else null
         val parsedIsLiked = parsedMyReaction != null || parsedIsLikedFlag
 
+        val parsedLinkPreview = extractLinkPreview(obj, rawObj, metaObj)
+
         return Post(
             id = id,
             author = author,
@@ -1638,11 +1652,50 @@ object PostsApiService {
             backgroundStyle = backgroundStyle,
             groupId = groupId,
             postType = if (isVideo) "video" else "post",
+            linkPreview = parsedLinkPreview,
             videoUrl = finalVideoUrl,
             mediaType = finalMediaType,
             createdAt = rawDate,
             userId = userId
         )
+    }
+
+    private fun extractLinkPreview(
+        obj: JSONObject,
+        rawObj: JSONObject,
+        metaObj: JSONObject? = null
+    ): LinkPreview? {
+        fun tryParseField(container: JSONObject?, key: String): LinkPreview? {
+            if (container == null || !container.has(key) || container.isNull(key)) return null
+            val raw = container.opt(key) ?: return null
+            return when (raw) {
+                is JSONObject -> LinkPreviewService.parseLinkPreviewJson(raw)
+                is String -> {
+                    val trimmed = raw.trim()
+                    if (trimmed.startsWith("{")) {
+                        runCatching { LinkPreviewService.parseLinkPreviewJson(JSONObject(trimmed)) }.getOrNull()
+                    } else null
+                }
+                else -> null
+            }
+        }
+
+        val nested = tryParseField(obj, "link_preview")
+            ?: tryParseField(obj, "linkPreview")
+            ?: tryParseField(rawObj, "link_preview")
+            ?: tryParseField(rawObj, "linkPreview")
+            ?: tryParseField(metaObj, "link_preview")
+            ?: tryParseField(metaObj, "linkPreview")
+        if (nested != null) return nested
+
+        // Flat column fallback: link_url, link_title, link_description, link_image, link_domain
+        val flatUrl = obj.optString("link_url").takeIf { it.isNotBlank() && it != "null" }
+            ?: rawObj.optString("link_url").takeIf { it.isNotBlank() && it != "null" }
+        if (!flatUrl.isNullOrBlank()) {
+            val flatContainer = if (obj.optString("link_url").isNotBlank()) obj else rawObj
+            return LinkPreviewService.parseLinkPreviewJson(flatContainer, fallbackUrl = flatUrl)
+        }
+        return null
     }
 
     private fun synthesizeRealityStyleFromFields(

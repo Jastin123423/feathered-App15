@@ -263,7 +263,7 @@ fun PostMenu(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Boost Post (Ad)",
+                                text = "Push Post",
                                 color = if (AppColors.isLight) AppColors.primaryBlue else Color(0xFF38BDF8),
                                 fontSize = 14.sp,
                                 fontFamily = InterFontFamily,

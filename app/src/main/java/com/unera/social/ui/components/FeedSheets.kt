@@ -1365,8 +1365,11 @@ fun DiscussionsSheetDialog(
     allUsers: List<User> = emptyList(),
     postTarget: NotificationPostTarget? = null,
     onSyncCommentLike: ((commentId: Long, isLiked: Boolean, likesCount: Int, reactionType: String?) -> Unit)? = null,
-    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null
+    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null,
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null
 ) {
+    val effectiveIsGuest = isGuest || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val coroutineScope = rememberCoroutineScope()
     val dialogContext = LocalContext.current
     val parentSocialActions = LocalSocialTextActions.current
@@ -1403,6 +1406,7 @@ fun DiscussionsSheetDialog(
     var expandedCommentIds by remember { mutableStateOf(setOf<Long>()) }
     var showEmojiPicker by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
+    var showReactionsSheet by remember { mutableStateOf(false) }
     var selectedCommentForActions by remember { mutableStateOf<Comment?>(null) }
     var isActionLoading by remember { mutableStateOf(false) }
     var actionLoaderJob by remember { mutableStateOf<Job?>(null) }
@@ -1763,32 +1767,64 @@ fun DiscussionsSheetDialog(
                                 currentUser = currentUser,
                                 isFollowing = localIsFollowing,
                                 onFollowToggle = {
-                                    localIsFollowing = !localIsFollowing
-                                    postState = postState.copy(author = postState.author.copy(isFollowing = localIsFollowing))
-                                    onFollowToggle?.invoke()
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onFollowToggle?.invoke()
+                                    } else {
+                                        localIsFollowing = !localIsFollowing
+                                        postState = postState.copy(author = postState.author.copy(isFollowing = localIsFollowing))
+                                        onFollowToggle?.invoke()
+                                    }
                                 },
                                 onLike = {
-                                    val newLiked = !postState.isLiked
-                                    val newCount = if (newLiked) postState.likesCount + 1 else (postState.likesCount - 1).coerceAtLeast(0)
-                                    postState = postState.copy(isLiked = newLiked, likesCount = newCount)
-                                    onLikePost?.invoke()
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onLikePost?.invoke()
+                                    } else {
+                                        val newLiked = !postState.isLiked
+                                        val newCount = if (newLiked) postState.likesCount + 1 else (postState.likesCount - 1).coerceAtLeast(0)
+                                        postState = postState.copy(isLiked = newLiked, likesCount = newCount)
+                                        onLikePost?.invoke()
+                                    }
                                 },
                                 onReact = { type ->
-                                    postState = postState.copy(myReaction = type)
-                                    onReactPost?.invoke(type)
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onReactPost?.invoke(type)
+                                    } else {
+                                        postState = postState.copy(myReaction = type)
+                                        onReactPost?.invoke(type)
+                                    }
                                 },
                                 onComment = { /* already viewing discussion */ },
-                                onShare = { showShareSheet = true },
-                                onSave = {
-                                    postState = postState.copy(isSaved = !postState.isSaved)
-                                    onSavePost?.invoke()
+                                onShare = {
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onSharePost?.invoke()
+                                    } else {
+                                        showShareSheet = true
+                                    }
                                 },
+                                onSave = {
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onSavePost?.invoke()
+                                    } else {
+                                        postState = postState.copy(isSaved = !postState.isSaved)
+                                        onSavePost?.invoke()
+                                    }
+                                },
+                                onOpenReactions = { showReactionsSheet = true },
                                 onUserClick = { onProfileClick?.invoke(postState.author) },
                                 onOpenGallery = { urls, idx -> onOpenGallery?.invoke(urls, idx) },
                                 onOpenProduct = { onOpenProduct?.invoke(it) },
                                 onOpenEvent = { onOpenEvent?.invoke(it) },
                                 onOpenGroup = { onOpenGroup?.invoke(it) },
                                 onPlayMusic = { onPlayMusic?.invoke(it) },
+                                onRequestAuth = {
+                                    onDismiss()
+                                    onRequestAuth?.invoke()
+                                },
                                 allUsers = allUsers,
                                 hideCommentPreview = true
                             )
@@ -1833,7 +1869,7 @@ fun DiscussionsSheetDialog(
                                     )
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = "Be the first to start a discussion!",
+                                        text = if (effectiveIsGuest) "Sign in to start a discussion!" else "Be the first to start a discussion!",
                                         fontSize = 14.sp,
                                         color = AppColors.textSecondary
                                     )
@@ -1863,8 +1899,9 @@ fun DiscussionsSheetDialog(
                                 }
                             }
                             val performCommentOrReplyLike: (Comment, String?) -> Unit = { target, explicitReaction ->
-                                if (currentUser.id <= 0L) {
-                                    onLikeComment(target.id)
+                                if (effectiveIsGuest) {
+                                    onDismiss()
+                                    onRequestAuth?.invoke() ?: onLikeComment(target.id)
                                 } else if (target.id > 0L) {
                                     val prevLiked = target.isLiked
                                     val prevCount = target.likesCount
@@ -1933,40 +1970,50 @@ fun DiscussionsSheetDialog(
                                     onLike = { performCommentOrReplyLike(comment, null) },
                                     onReact = { reactionType -> performCommentOrReplyLike(comment, reactionType) },
                                     onReply = {
-                                        runWithCommentActionLoader {
-                                            replyingToComment = comment
-                                            replyingToAuthor = comment.author.name
-                                            expandedCommentIds = expandedCommentIds + comment.id
-                                            runCatching { commentInputFocusRequester.requestFocus() }
+                                        if (effectiveIsGuest) {
+                                            onDismiss()
+                                            onRequestAuth?.invoke() ?: onAddComment("")
+                                        } else {
+                                            runWithCommentActionLoader {
+                                                replyingToComment = comment
+                                                replyingToAuthor = comment.author.name
+                                                expandedCommentIds = expandedCommentIds + comment.id
+                                                runCatching { commentInputFocusRequester.requestFocus() }
+                                            }
                                         }
                                     },
                                     onLikeReply = { reply -> performCommentOrReplyLike(reply, null) },
                                     onReactReply = { reply, reactionType -> performCommentOrReplyLike(reply, reactionType) },
                                     onReplyToUser = { targetReply, targetName ->
-                                        runWithCommentActionLoader {
-                                            replyingToComment = comment
-                                            val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
-                                            val resolvedUser = allUsers.find { it.id == targetUid }
-                                                ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
-                                            val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
-                                                ?: resolvedUser.name.ifBlank { targetReply.author.name }
-                                            replyingToAuthor = displayName
-                                            expandedCommentIds = expandedCommentIds + comment.id
-                                            val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
-                                                resolvedUser.copy(name = displayName)
-                                            )
-                                            if (mentionHandle.isNotBlank()) {
-                                                val prefix = "@$mentionHandle "
-                                                if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
-                                                    val updated = prefix + newCommentText.trimStart()
-                                                    newCommentText = updated
-                                                    commentSelection = androidx.compose.ui.text.TextRange(updated.length)
+                                        if (effectiveIsGuest) {
+                                            onDismiss()
+                                            onRequestAuth?.invoke() ?: onAddComment("")
+                                        } else {
+                                            runWithCommentActionLoader {
+                                                replyingToComment = comment
+                                                val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
+                                                val resolvedUser = allUsers.find { it.id == targetUid }
+                                                    ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
+                                                val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
+                                                    ?: resolvedUser.name.ifBlank { targetReply.author.name }
+                                                replyingToAuthor = displayName
+                                                expandedCommentIds = expandedCommentIds + comment.id
+                                                val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
+                                                    resolvedUser.copy(name = displayName)
+                                                )
+                                                if (mentionHandle.isNotBlank()) {
+                                                    val prefix = "@$mentionHandle "
+                                                    if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
+                                                        val updated = prefix + newCommentText.trimStart()
+                                                        newCommentText = updated
+                                                        commentSelection = androidx.compose.ui.text.TextRange(updated.length)
+                                                    }
+                                                    if (targetUid > 0L) {
+                                                        selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
+                                                    }
                                                 }
-                                                if (targetUid > 0L) {
-                                                    selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
-                                                }
+                                                runCatching { commentInputFocusRequester.requestFocus() }
                                             }
-                                            runCatching { commentInputFocusRequester.requestFocus() }
                                         }
                                     },
                                     onMoreOptions = {
@@ -1994,6 +2041,65 @@ fun DiscussionsSheetDialog(
                 }
                 }
 
+                if (effectiveIsGuest) {
+                    // Guests can read all discussions & reactions, but must log in to create comments or react
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(AppColors.bgSurface)
+                            .border(1.dp, AppColors.border)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = AppColors.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Log in to join the discussion",
+                                fontSize = 14.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                color = AppColors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onRequestAuth?.invoke() ?: onAddComment("")
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppColors.primaryBlue,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("discussions_guest_login_btn")
+                        ) {
+                            Text(
+                                text = "Log in",
+                                fontSize = 14.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
                 // Replying to banner if active
                 if (replyingToAuthor != null) {
                     Row(
@@ -2335,6 +2441,7 @@ fun DiscussionsSheetDialog(
                         )
                     }
                 }
+                }
             }
 
             CommentActionLoaderOverlay(visible = isActionLoading)
@@ -2355,8 +2462,8 @@ fun DiscussionsSheetDialog(
                 onClose = { selectedCommentForActions = null },
                 comment = c,
                 currentUserId = currentUser.id,
-                isAdmin = currentUser.role in listOf("admin", "moderator"),
-                onToggleHide = { commentId ->
+                isAdmin = !effectiveIsGuest && currentUser.role in listOf("admin", "moderator"),
+                onToggleHide = if (effectiveIsGuest) null else { commentId ->
                     val newHidden = !c.isHidden
                     liveComments = liveComments.map { p ->
                         when {
@@ -2379,7 +2486,7 @@ fun DiscussionsSheetDialog(
                     onToggleHideComment?.invoke(commentId, newHidden)
                     selectedCommentForActions = null
                 },
-                onDelete = { commentId ->
+                onDelete = if (effectiveIsGuest) null else { commentId ->
                     liveComments = liveComments
                         .filter { it.id != commentId }
                         .map { p -> p.copy(replies = p.replies.filter { it.id != commentId }) }
@@ -2394,7 +2501,7 @@ fun DiscussionsSheetDialog(
                     onDeleteComment?.invoke(commentId)
                     selectedCommentForActions = null
                 },
-                onReply = { comment ->
+                onReply = if (effectiveIsGuest) null else { comment ->
                     val rootParent = if (comment.parentCommentId != null && comment.parentCommentId > 0L) {
                         liveComments.find { it.id == comment.parentCommentId } ?: comment
                     } else comment
@@ -2402,6 +2509,19 @@ fun DiscussionsSheetDialog(
                     replyingToAuthor = comment.author.name
                     expandedCommentIds = expandedCommentIds + rootParent.id
                     runCatching { commentInputFocusRequester.requestFocus() }
+                }
+            )
+        }
+
+        if (showReactionsSheet) {
+            ReactionsSheetDialog(
+                post = postState,
+                allUsers = allUsers,
+                viewerId = currentUser.id,
+                onDismiss = { showReactionsSheet = false },
+                onUserClick = { user ->
+                    showReactionsSheet = false
+                    onProfileClick?.invoke(user)
                 }
             )
         }
@@ -2453,8 +2573,11 @@ fun ReelCommentsBottomSheetDialog(
     onProfileClick: ((User) -> Unit)? = null,
     allUsers: List<User> = emptyList(),
     onSyncCommentLike: ((commentId: Long, isLiked: Boolean, likesCount: Int, reactionType: String?) -> Unit)? = null,
-    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null
+    onSyncReplyAdded: ((parentId: Long, confirmedReply: Comment) -> Unit)? = null,
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null
 ) {
+    val effectiveIsGuest = isGuest || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val coroutineScope = rememberCoroutineScope()
     val dialogContext = LocalContext.current
     val parentSocialActions = LocalSocialTextActions.current
@@ -2649,7 +2772,7 @@ fun ReelCommentsBottomSheetDialog(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = "Be the first to start a discussion!",
+                                            text = if (effectiveIsGuest) "Sign in to start a discussion!" else "Be the first to start a discussion!",
                                             fontSize = 14.sp,
                                             color = AppColors.textSecondary
                                         )
@@ -2673,8 +2796,9 @@ fun ReelCommentsBottomSheetDialog(
                                     }
                                 }
                                 val performCommentOrReplyLike: (Comment, String?) -> Unit = { target, explicitReaction ->
-                                    if (currentUser.id <= 0L) {
-                                        onLikeComment(target.id)
+                                    if (effectiveIsGuest) {
+                                        onDismiss()
+                                        onRequestAuth?.invoke() ?: onLikeComment(target.id)
                                     } else if (target.id > 0L) {
                                         val prevLiked = target.isLiked
                                         val prevCount = target.likesCount
@@ -2742,40 +2866,50 @@ fun ReelCommentsBottomSheetDialog(
                                         onLike = { performCommentOrReplyLike(comment, null) },
                                         onReact = { reactionType -> performCommentOrReplyLike(comment, reactionType) },
                                         onReply = {
-                                            runWithCommentActionLoader {
-                                                replyingToComment = comment
-                                                replyingToAuthor = comment.author.name
-                                                expandedCommentIds = expandedCommentIds + comment.id
-                                                runCatching { commentInputFocusRequester.requestFocus() }
+                                            if (effectiveIsGuest) {
+                                                onDismiss()
+                                                onRequestAuth?.invoke() ?: onAddComment("")
+                                            } else {
+                                                runWithCommentActionLoader {
+                                                    replyingToComment = comment
+                                                    replyingToAuthor = comment.author.name
+                                                    expandedCommentIds = expandedCommentIds + comment.id
+                                                    runCatching { commentInputFocusRequester.requestFocus() }
+                                                }
                                             }
                                         },
                                         onLikeReply = { reply -> performCommentOrReplyLike(reply, null) },
                                         onReactReply = { reply, reactionType -> performCommentOrReplyLike(reply, reactionType) },
                                         onReplyToUser = { targetReply, targetName ->
-                                            runWithCommentActionLoader {
-                                                replyingToComment = comment
-                                                val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
-                                                val resolvedUser = allUsers.find { it.id == targetUid }
-                                                    ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
-                                                val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
-                                                    ?: resolvedUser.name.ifBlank { targetReply.author.name }
-                                                replyingToAuthor = displayName
-                                                expandedCommentIds = expandedCommentIds + comment.id
-                                                val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
-                                                    resolvedUser.copy(name = displayName)
-                                                )
-                                                if (mentionHandle.isNotBlank()) {
-                                                    val prefix = "@$mentionHandle "
-                                                    if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
-                                                        val updated = prefix + newCommentText.trimStart()
-                                                        newCommentText = updated
-                                                        reelCommentSel = androidx.compose.ui.text.TextRange(updated.length)
+                                            if (effectiveIsGuest) {
+                                                onDismiss()
+                                                onRequestAuth?.invoke() ?: onAddComment("")
+                                            } else {
+                                                runWithCommentActionLoader {
+                                                    replyingToComment = comment
+                                                    val targetUid = if (targetReply.userId > 0L) targetReply.userId else targetReply.author.id
+                                                    val resolvedUser = allUsers.find { it.id == targetUid }
+                                                        ?: if (currentUser.id == targetUid && currentUser.id > 0L) currentUser else targetReply.author
+                                                    val displayName = targetName.takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
+                                                        ?: resolvedUser.name.ifBlank { targetReply.author.name }
+                                                    replyingToAuthor = displayName
+                                                    expandedCommentIds = expandedCommentIds + comment.id
+                                                    val mentionHandle = com.unera.social.data.SocialEntityParser.resolveMentionHandle(
+                                                        resolvedUser.copy(name = displayName)
+                                                    )
+                                                    if (mentionHandle.isNotBlank()) {
+                                                        val prefix = "@$mentionHandle "
+                                                        if (!newCommentText.startsWith(prefix, ignoreCase = true)) {
+                                                            val updated = prefix + newCommentText.trimStart()
+                                                            newCommentText = updated
+                                                            reelCommentSel = androidx.compose.ui.text.TextRange(updated.length)
+                                                        }
+                                                        if (targetUid > 0L) {
+                                                            selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
+                                                        }
                                                     }
-                                                    if (targetUid > 0L) {
-                                                        selectedMentionMap = selectedMentionMap + (mentionHandle.lowercase() to targetUid)
-                                                    }
+                                                    runCatching { commentInputFocusRequester.requestFocus() }
                                                 }
-                                                runCatching { commentInputFocusRequester.requestFocus() }
                                             }
                                         },
                                         onMoreOptions = {
@@ -2802,6 +2936,64 @@ fun ReelCommentsBottomSheetDialog(
                         }
                     }
 
+                    if (effectiveIsGuest) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AppColors.bgSurface)
+                                .border(1.dp, AppColors.border)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = AppColors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Log in to join the discussion",
+                                    fontSize = 14.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppColors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onRequestAuth?.invoke() ?: onAddComment("")
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AppColors.primaryBlue,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("reel_discussions_guest_login_btn")
+                            ) {
+                                Text(
+                                    text = "Log in",
+                                    fontSize = 14.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    } else {
                     // Replying to banner if active
                     if (replyingToAuthor != null) {
                         Row(
@@ -3140,6 +3332,7 @@ fun ReelCommentsBottomSheetDialog(
                             )
                         }
                     }
+                    }
                 }
             }
 
@@ -3154,8 +3347,8 @@ fun ReelCommentsBottomSheetDialog(
                 onClose = { selectedCommentForActions = null },
                 comment = c,
                 currentUserId = currentUser.id,
-                isAdmin = currentUser.role in listOf("admin", "moderator"),
-                onToggleHide = { commentId ->
+                isAdmin = !effectiveIsGuest && currentUser.role in listOf("admin", "moderator"),
+                onToggleHide = if (effectiveIsGuest) null else { commentId ->
                     val newHidden = !c.isHidden
                     liveComments = liveComments.map { p ->
                         when {
@@ -3178,7 +3371,7 @@ fun ReelCommentsBottomSheetDialog(
                     onToggleHideComment?.invoke(commentId, newHidden)
                     selectedCommentForActions = null
                 },
-                onDelete = { commentId ->
+                onDelete = if (effectiveIsGuest) null else { commentId ->
                     liveComments = liveComments
                         .filter { it.id != commentId }
                         .map { p -> p.copy(replies = p.replies.filter { it.id != commentId }) }
@@ -3193,7 +3386,7 @@ fun ReelCommentsBottomSheetDialog(
                     onDeleteComment?.invoke(commentId)
                     selectedCommentForActions = null
                 },
-                onReply = { comment ->
+                onReply = if (effectiveIsGuest) null else { comment ->
                     val rootParent = if (comment.parentCommentId != null && comment.parentCommentId > 0L) {
                         liveComments.find { it.id == comment.parentCommentId } ?: comment
                     } else comment

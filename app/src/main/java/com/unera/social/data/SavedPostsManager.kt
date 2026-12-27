@@ -408,6 +408,8 @@ object SavedPostsManager {
         put("description", lp.description)
         lp.image?.let { put("image", it) }
         put("domain", lp.domain)
+        if (lp.siteName.isNotBlank()) put("siteName", lp.siteName)
+        if (lp.isFaviconOnly) put("isFaviconOnly", true)
     }
 
     private fun jsonToLinkPreview(obj: JSONObject) = LinkPreview(
@@ -415,7 +417,9 @@ object SavedPostsManager {
         title = obj.optString("title", ""),
         description = obj.optString("description", ""),
         image = obj.optNullableString("image"),
-        domain = obj.optString("domain", "")
+        domain = obj.optString("domain", ""),
+        siteName = obj.optString("siteName", obj.optString("site_name", "")),
+        isFaviconOnly = obj.optBoolean("isFaviconOnly", obj.optBoolean("is_favicon_only", false))
     )
 
     private fun productToJson(p: Product) = JSONObject().apply {

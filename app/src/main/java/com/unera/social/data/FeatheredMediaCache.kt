@@ -379,6 +379,14 @@ object FeatheredMediaCache {
                     .firstOrNull { isSafeImageUrl(it) }
                 prefetchSmartImageForTier(appCtx, feedCandidate, thumbCandidate, tier)
             }
+
+            // Link preview image (only when post has no uploaded media and is within prefetch distance)
+            if (urls.isEmpty()) {
+                val previewImg = target.linkPreview?.image
+                if (!previewImg.isNullOrBlank() && target.linkPreview.isFaviconOnly != true && isSafeImageUrl(previewImg)) {
+                    prefetchSmartImageForTier(appCtx, previewImg, null, tier)
+                }
+            }
         }
 
         handlePostMedia(post)

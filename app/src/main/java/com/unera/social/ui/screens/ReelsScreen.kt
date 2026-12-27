@@ -67,6 +67,8 @@ import com.unera.social.model.*
 import com.unera.social.ui.components.FacebookReactionDock
 import com.unera.social.ui.components.ShareBottomSheetDialog
 import com.unera.social.ui.components.ReelCommentsBottomSheetDialog
+import com.unera.social.ui.components.ReactionsSheetDialog
+import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.navigation.DestinationType
 import com.unera.social.ui.navigation.LocalSmartNavigationController
 import com.unera.social.ui.theme.InterFontFamily
@@ -184,14 +186,18 @@ fun ReelsScreen(
     onLikeComment: ((Long, Long) -> Unit)? = null,
     onDeleteComment: ((Long, Long) -> Unit)? = null,
     onToggleHideComment: ((Long, Long, Boolean) -> Unit)? = null,
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val effectiveIsGuest = isGuest || currentUser == null || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
     val navController = LocalSmartNavigationController.current
 
     var activeDiscussionsPost by remember { mutableStateOf<Post?>(null) }
+    var activeReactionsPost by remember { mutableStateOf<Post?>(null) }
     var shareSheetPost by remember { mutableStateOf<Post?>(null) }
 
     // 1. Fetch live sponsored feed ads if empty
@@ -405,16 +411,23 @@ fun ReelsScreen(
                     isActive = isActive,
                     currentUser = currentUser,
                     users = users,
+                    isGuest = effectiveIsGuest,
+                    onRequestAuth = onRequestAuth,
                     onReact = { p, type -> onReact?.invoke(p, type) },
+                    onOpenReactions = { p -> activeReactionsPost = p },
                     onOpenComments = { p ->
                         activeDiscussionsPost = p
                         onOpenComments?.invoke(p)
                     },
                     onShare = { postId, count -> onShare?.invoke(postId, count) },
                     onShareClick = { p ->
-                        navController?.launchInteractiveTransition(DestinationType.OTHER) {
-                            shareSheetPost = p
-                        } ?: run { shareSheetPost = p }
+                        if (effectiveIsGuest) {
+                            onRequestAuth?.invoke() ?: onShare?.invoke(p.id, p.sharesCount)
+                        } else {
+                            navController?.launchInteractiveTransition(DestinationType.OTHER) {
+                                shareSheetPost = p
+                            } ?: run { shareSheetPost = p }
+                        }
                     },
                     onFollow = { authorId -> onFollow?.invoke(authorId) },
                     onProfileClick = { authorId -> onProfileClick?.invoke(authorId) },
@@ -499,8 +512,10 @@ fun ReelsScreen(
         activeDiscussionsPost?.let { currentPost ->
             ReelCommentsBottomSheetDialog(
                 post = currentPost,
-                currentUser = currentUser ?: currentPost.author,
+                currentUser = currentUser ?: User(id = 0L, name = "Guest", username = "@guest", profileImageUrl = "", role = "guest"),
                 allUsers = users,
+                isGuest = effectiveIsGuest,
+                onRequestAuth = onRequestAuth,
                 onDismiss = { activeDiscussionsPost = null },
                 onAddComment = { text: String ->
                     onAddComment?.invoke(currentPost.id, text)
@@ -520,6 +535,20 @@ fun ReelsScreen(
                 onProfileClick = { author: User ->
                     activeDiscussionsPost = null
                     onProfileClick?.invoke(author.id)
+                }
+            )
+        }
+
+        // 1b. Reactions Sheet Dialog (Guests and signed-in users can view who reacted)
+        activeReactionsPost?.let { currentPost ->
+            ReactionsSheetDialog(
+                post = currentPost,
+                allUsers = users,
+                viewerId = currentUser?.id ?: 0L,
+                onDismiss = { activeReactionsPost = null },
+                onUserClick = { user ->
+                    activeReactionsPost = null
+                    onProfileClick?.invoke(user.id)
                 }
             )
         }
@@ -562,7 +591,10 @@ private fun FacebookVideoItemView(
     isActive: Boolean,
     currentUser: User?,
     users: List<User> = emptyList(),
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null,
     onReact: (Post, String) -> Unit,
+    onOpenReactions: (Post) -> Unit = {},
     onOpenComments: (Post) -> Unit,
     onShare: (Long, Int) -> Unit,
     onShareClick: (Post) -> Unit = {},
@@ -576,6 +608,7 @@ private fun FacebookVideoItemView(
     unreadNotificationsCount: Int,
     unreadMessagesCount: Int
 ) {
+    val effectiveIsGuest = isGuest || currentUser == null || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
@@ -671,9 +704,15 @@ private fun FacebookVideoItemView(
     var showHeartBurst by remember { mutableStateOf(false) }
     var isCaptionExpanded by remember { mutableStateOf(false) }
 
-    // Live follow state reading synchronized with UserProfile & Feedscreen
+    // Live follow & verification state synchronized with UserProfile & Feedscreen
     val isFollowingLive = remember(users, post.author.id, post.author.isFollowing) {
         users.find { it.id == post.author.id }?.isFollowing ?: post.author.isFollowing
+    }
+    val isAuthorVerified = remember(users, currentUser, post.author.id, post.author.isVerified) {
+        val matchedUser = users.find { it.id == post.author.id }
+        post.author.isVerified ||
+            (matchedUser?.isVerified == true) ||
+            (currentUser != null && currentUser.id == post.author.id && currentUser.isVerified)
     }
 
     // Dynamic reaction state
@@ -818,6 +857,10 @@ private fun FacebookVideoItemView(
                     },
                     onDoubleTap = {
                         // Double-tap bursts heart and toggles reaction
+                        if (effectiveIsGuest) {
+                            onRequestAuth?.invoke() ?: onReact(post, "love")
+                            return@detectTapGestures
+                        }
                         if (!localLiked) {
                             localLiked = true
                             localLikesCount++
@@ -1052,18 +1095,31 @@ private fun FacebookVideoItemView(
                                     .scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) }
                             )
 
-                            Text(
-                                text = post.author.name,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = InterFontFamily,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .scrollSafeClickable(showIndication = false) { onProfileClick(post.author.id) }
-                            )
+                            ) {
+                                Text(
+                                    text = post.author.name,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = InterFontFamily,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+
+                                if (isAuthorVerified) {
+                                    VerifiedBadge(
+                                        size = 17.dp,
+                                        modifier = Modifier.testTag("video_author_verified_badge")
+                                    )
+                                }
+                            }
 
                             Icon(
                                 imageVector = Icons.Default.Public,
@@ -1179,28 +1235,12 @@ private fun FacebookVideoItemView(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier.padding(bottom = 4.dp)
                     ) {
-                        // 1. REACT HEART BUTTON (❤️ 1k)
+                        // 1. REACT HEART BUTTON (❤️ 1k) — tap heart to react (auth required), tap count to view reactions
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.35f))
-                                .scrollSafeTapGestures(
-                                    post.id,
-                                    onTap = {
-                                        coroutineScope.launch {
-                                            heartAnimScale = 1.35f
-                                            delay(120)
-                                            heartAnimScale = 1.0f
-                                        }
-                                        localLiked = !localLiked
-                                        localLikesCount = if (localLiked) localLikesCount + 1 else (localLikesCount - 1).coerceAtLeast(0)
-                                        onReact(post, if (localLiked) "love" else "")
-                                    },
-                                    onLongPress = {
-                                        showReactionDock = true
-                                    }
-                                )
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
@@ -1210,6 +1250,31 @@ private fun FacebookVideoItemView(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .scale(animatedHeartScale)
+                                    .scrollSafeTapGestures(
+                                        post.id,
+                                        effectiveIsGuest,
+                                        onTap = {
+                                            if (effectiveIsGuest) {
+                                                onRequestAuth?.invoke() ?: onReact(post, "love")
+                                            } else {
+                                                coroutineScope.launch {
+                                                    heartAnimScale = 1.35f
+                                                    delay(120)
+                                                    heartAnimScale = 1.0f
+                                                }
+                                                localLiked = !localLiked
+                                                localLikesCount = if (localLiked) localLikesCount + 1 else (localLikesCount - 1).coerceAtLeast(0)
+                                                onReact(post, if (localLiked) "love" else "")
+                                            }
+                                        },
+                                        onLongPress = {
+                                            if (effectiveIsGuest) {
+                                                onRequestAuth?.invoke() ?: onReact(post, "love")
+                                            } else {
+                                                showReactionDock = true
+                                            }
+                                        }
+                                    )
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                             Text(
@@ -1217,7 +1282,10 @@ private fun FacebookVideoItemView(
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = InterFontFamily
+                                fontFamily = InterFontFamily,
+                                modifier = Modifier.scrollSafeClickable(showIndication = false) {
+                                    onOpenReactions(post)
+                                }
                             )
                         }
 
@@ -1400,9 +1468,13 @@ private fun FacebookVideoItemView(
                 FacebookReactionDock(
                     onSelectReaction = { selectedType ->
                         showReactionDock = false
-                        localLiked = true
-                        localLikesCount++
-                        onReact(post, selectedType)
+                        if (effectiveIsGuest) {
+                            onRequestAuth?.invoke() ?: onReact(post, selectedType)
+                        } else {
+                            localLiked = true
+                            localLikesCount++
+                            onReact(post, selectedType)
+                        }
                     },
                     onDismiss = { showReactionDock = false }
                 )

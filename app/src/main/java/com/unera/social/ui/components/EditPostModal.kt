@@ -150,6 +150,48 @@ fun EditPostModal(
     }
     val postMediaItems = remember { mutableStateListOf<EditableMediaItem>().apply { addAll(initialPostMedia) } }
 
+    // Preserve & update link preview cleanly when editing a post
+    val detectedEditUrl = remember(postContent) {
+        if (isPost) com.unera.social.data.LinkPreviewService.extractFirstValidUrl(postContent) else null
+    }
+    var editLinkPreview by remember(post.id) { mutableStateOf(post.linkPreview) }
+    var isFetchingEditLinkPreview by remember(post.id) { mutableStateOf(false) }
+    var dismissedEditPreviewUrl by remember(post.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(detectedEditUrl, dismissedEditPreviewUrl, postMediaItems.size) {
+        if (!isPost || postMediaItems.isNotEmpty()) {
+            isFetchingEditLinkPreview = false
+            return@LaunchedEffect
+        }
+        val url = detectedEditUrl
+        if (url == null) {
+            // Keep existing linkPreview ONLY if no URL is present? If user removed the link text, clear preview.
+            editLinkPreview = null
+            isFetchingEditLinkPreview = false
+            dismissedEditPreviewUrl = null
+            return@LaunchedEffect
+        }
+        if (url == dismissedEditPreviewUrl) {
+            editLinkPreview = null
+            isFetchingEditLinkPreview = false
+            return@LaunchedEffect
+        }
+        if (editLinkPreview?.url == url) {
+            isFetchingEditLinkPreview = false
+            return@LaunchedEffect
+        }
+        val cached = com.unera.social.data.LinkPreviewService.getCachedPreview(url)
+        if (cached != null) {
+            editLinkPreview = cached
+            isFetchingEditLinkPreview = false
+            return@LaunchedEffect
+        }
+        isFetchingEditLinkPreview = true
+        kotlinx.coroutines.delay(450L)
+        editLinkPreview = com.unera.social.data.LinkPreviewService.fetchPreview(url)
+        isFetchingEditLinkPreview = false
+    }
+
     // ---------- EVENT STATE ----------
     val ev = post.event
     var eventTitle by remember { mutableStateOf(ev?.title ?: "") }
@@ -513,6 +555,9 @@ fun EditPostModal(
                             }
                         )
                     }
+                    val finalLinkPreview = if (postMediaItems.isEmpty() && detectedEditUrl != null && detectedEditUrl != dismissedEditPreviewUrl) {
+                        editLinkPreview
+                    } else null
                     val payload = JSONObject().apply {
                         put("user_id", resolvedUserId)
                         put("content", trimmedContent)
@@ -522,6 +567,16 @@ fun EditPostModal(
                         put("media_meta", mediaMetaArr)
                         put("media_url", postMediaItems.firstOrNull()?.url ?: JSONObject.NULL)
                         put("media_type", postMediaItems.firstOrNull()?.type ?: JSONObject.NULL)
+                        if (finalLinkPreview != null) {
+                            put("link_preview", com.unera.social.data.LinkPreviewService.toJsonObject(finalLinkPreview))
+                            put("link_url", finalLinkPreview.url)
+                            put("link_title", finalLinkPreview.title)
+                            put("link_description", finalLinkPreview.description)
+                            if (!finalLinkPreview.image.isNullOrBlank()) put("link_image", finalLinkPreview.image)
+                            put("link_domain", finalLinkPreview.domain)
+                        } else if (post.linkPreview != null) {
+                            put("link_preview", JSONObject.NULL)
+                        }
                     }
                     val result = PostsApiService.updatePost(
                         postId = post.id,
@@ -548,7 +603,8 @@ fun EditPostModal(
                         mediaTypes = postMediaItems.map { it.type },
                         mediaMeta = updatedMetaList,
                         mediaUrl = postMediaItems.firstOrNull()?.url,
-                        mediaType = postMediaItems.firstOrNull()?.type
+                        mediaType = postMediaItems.firstOrNull()?.type,
+                        linkPreview = finalLinkPreview
                     )
                     Toast.makeText(context, "Post updated successfully", Toast.LENGTH_SHORT).show()
                     onSaveSuccess(updatedPost)
@@ -729,6 +785,29 @@ fun EditPostModal(
                                     colors = editFieldColors(),
                                     shape = RoundedCornerShape(12.dp)
                                 )
+
+                                if (postMediaItems.isEmpty() && detectedEditUrl != null && detectedEditUrl != dismissedEditPreviewUrl) {
+                                    val activeEditPreview = editLinkPreview
+                                    if (isFetchingEditLinkPreview) {
+                                        LinkPreviewLoadingCard(
+                                            url = detectedEditUrl,
+                                            onDismiss = {
+                                                dismissedEditPreviewUrl = detectedEditUrl
+                                                editLinkPreview = null
+                                                isFetchingEditLinkPreview = false
+                                            }
+                                        )
+                                    } else if (activeEditPreview != null) {
+                                        FacebookLinkPreviewCard(
+                                            preview = activeEditPreview,
+                                            isComposerMode = true,
+                                            onRemove = {
+                                                dismissedEditPreviewUrl = detectedEditUrl
+                                                editLinkPreview = null
+                                            }
+                                        )
+                                    }
+                                }
 
                                 EditableMediaStrip(
                                     items = postMediaItems,

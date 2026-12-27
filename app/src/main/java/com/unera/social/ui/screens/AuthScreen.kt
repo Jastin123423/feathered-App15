@@ -38,7 +38,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import android.net.Uri
+import android.util.Patterns
 import coil.compose.AsyncImage
+import com.unera.social.data.PasswordResetResponse
+import com.unera.social.data.ResetTokenValidationResponse
+import com.unera.social.data.UserApiService
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
 import kotlinx.coroutines.launch
@@ -119,7 +124,7 @@ fun BrandHeader(
 }
 
 /**
- * AuthScreen - Top level wrapper coordinating Login, Register, and ForgotPassword views
+ * AuthScreen - Top level wrapper coordinating Login, Register, ForgotPassword, and ResetPassword views
  */
 @Composable
 fun AuthScreen(
@@ -135,10 +140,20 @@ fun AuthScreen(
         birthDate: String,
         gender: String
     ) -> Pair<Boolean, String?>,
+    onRequestPasswordReset: suspend (email: String) -> PasswordResetResponse = {
+        UserApiService.requestPasswordReset(it)
+    },
+    onValidateResetToken: suspend (token: String) -> ResetTokenValidationResponse = {
+        UserApiService.validatePasswordResetToken(it)
+    },
+    onSubmitPasswordReset: suspend (token: String, password: String, confirmPassword: String) -> PasswordResetResponse = { token, password, confirm ->
+        UserApiService.submitPasswordReset(token, password, confirm)
+    },
     onContinueAsGuest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var mode by remember { mutableStateOf(initialMode) } // "login", "register", "forgot"
+    var mode by remember { mutableStateOf(initialMode) } // "login", "register", "forgot", "reset"
+    var loginSuccessNotice by remember { mutableStateOf<String?>(null) }
 
     val rootBg = if (mode == "register") AppColors.bgSurface else AuthBgDark
 
@@ -147,6 +162,9 @@ fun AuthScreen(
     }
     BackHandler(enabled = mode == "forgot") {
         mode = "login"
+    }
+    BackHandler(enabled = mode == "reset") {
+        mode = "forgot"
     }
 
     Surface(
@@ -163,8 +181,16 @@ fun AuthScreen(
             when (mode) {
                 "login" -> {
                     LoginView(
-                        onNavigateToRegister = { mode = "register" },
-                        onNavigateToForgotPassword = { mode = "forgot" },
+                        successNotice = loginSuccessNotice,
+                        onClearSuccessNotice = { loginSuccessNotice = null },
+                        onNavigateToRegister = {
+                            loginSuccessNotice = null
+                            mode = "register"
+                        },
+                        onNavigateToForgotPassword = {
+                            loginSuccessNotice = null
+                            mode = "forgot"
+                        },
                         onClose = onContinueAsGuest,
                         onLoginSubmit = onLogin
                     )
@@ -177,7 +203,21 @@ fun AuthScreen(
                 }
                 "forgot" -> {
                     ForgotPasswordView(
-                        onBackToLogin = { mode = "login" }
+                        onBackToLogin = { mode = "login" },
+                        onOpenResetWithToken = { mode = "reset" },
+                        onRequestReset = onRequestPasswordReset
+                    )
+                }
+                "reset" -> {
+                    ResetPasswordView(
+                        onBackToForgot = { mode = "forgot" },
+                        onBackToLogin = { mode = "login" },
+                        onValidateToken = onValidateResetToken,
+                        onSubmitNewPassword = onSubmitPasswordReset,
+                        onResetSuccess = { successMsg ->
+                            loginSuccessNotice = successMsg
+                            mode = "login"
+                        }
                     )
                 }
             }
@@ -190,6 +230,8 @@ fun AuthScreen(
  */
 @Composable
 fun LoginView(
+    successNotice: String? = null,
+    onClearSuccessNotice: () -> Unit = {},
     onNavigateToRegister: () -> Unit,
     onNavigateToForgotPassword: () -> Unit,
     onClose: () -> Unit,
@@ -254,6 +296,35 @@ fun LoginView(
                         .widthIn(max = 400.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    if (!successNotice.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF10B981).copy(alpha = if (AppColors.isLight) 0.12f else 0.22f))
+                                .border(1.dp, Color(0xFF10B981).copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .padding(12.dp)
+                                .testTag("login_reset_success_banner"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = successNotice,
+                                color = if (AppColors.isLight) Color(0xFF065F46) else Color(0xFFA7F3D0),
+                                fontSize = 13.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
                     if (error.isNotBlank()) {
                         Box(
                             modifier = Modifier
@@ -324,6 +395,7 @@ fun LoginView(
                     Button(
                         onClick = {
                             error = ""
+                            onClearSuccessNotice()
                             val cleanEmail = email.trim().lowercase()
                             val cleanPassword = password.trim()
                             if (cleanEmail.isBlank() || cleanPassword.isBlank()) {
@@ -1532,128 +1604,888 @@ fun RegisterView(
 }
 
 /**
- * ForgotPasswordView - Matches web ForgotPassword in Auth.tsx
+ * Extracts a raw reset token from either a pasted reset URL
+ * (e.g. https://featheredsocial.site/reset-password?token=<token>) or a raw token string.
+ * Never logs or persists the extracted token.
+ */
+private fun extractResetTokenFromInput(input: String): String {
+    val trimmed = input.trim()
+    if (trimmed.isBlank()) return ""
+    if (trimmed.contains("token=", ignoreCase = true)) {
+        val parsedFromUri = try {
+            Uri.parse(trimmed).getQueryParameter("token")?.trim()
+        } catch (_: Exception) {
+            null
+        }
+        if (!parsedFromUri.isNullOrBlank()) return parsedFromUri
+        val regexMatch = Regex("""(?:[?&]|^)token=([^&\s#]+)""", RegexOption.IGNORE_CASE).find(trimmed)
+        if (regexMatch != null) return regexMatch.groupValues[1].trim()
+    }
+    return trimmed
+}
+
+/**
+ * ForgotPasswordView - Matches web ForgotPassword flow using live POST /api/users/forgot-password.
+ * Supports resetting via the web link sent to email OR transitioning directly to in-app token verification.
  */
 @Composable
 fun ForgotPasswordView(
-    onBackToLogin: () -> Unit
+    onBackToLogin: () -> Unit,
+    onOpenResetWithToken: () -> Unit = {},
+    onRequestReset: suspend (email: String) -> PasswordResetResponse = {
+        UserApiService.requestPasswordReset(it)
+    }
 ) {
     var email by remember { mutableStateOf("") }
     var isSent by remember { mutableStateOf(false) }
+    var sentMessage by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val submitRequest: () -> Unit = {
+        error = ""
+        val cleanEmail = email.trim().lowercase()
+        when {
+            cleanEmail.isBlank() -> {
+                error = "Please enter your email address."
+            }
+            !Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches() -> {
+                error = "Please enter a valid email address."
+            }
+            else -> {
+                loading = true
+                coroutineScope.launch {
+                    val response = onRequestReset(cleanEmail)
+                    loading = false
+                    if (response.success) {
+                        sentMessage = response.message
+                        isSent = true
+                    } else {
+                        error = response.message
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .imePadding()
+            .testTag("forgot_password_screen")
     ) {
-        Column(
+        // Top Bar with Back Arrow
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 400.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            BrandHeader(size = 40)
-
-            if (isSent) {
-                // Reset Link Sent view
+            IconButton(
+                onClick = onBackToLogin,
+                enabled = !loading,
+                modifier = Modifier.testTag("forgot_back_btn")
+            ) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = null,
-                    tint = Color(0xFF10B981),
-                    modifier = Modifier.size(54.dp)
+                    imageVector = FeatheredIcons.BackChevron,
+                    contentDescription = "Back to Login",
+                    tint = AuthTextPrimary,
+                    modifier = Modifier.size(22.dp)
                 )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Forgot Password",
+                fontSize = 18.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                color = AuthTextPrimary
+            )
+        }
 
-                Text(
-                    text = "Reset Link Sent!",
-                    fontSize = 22.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AuthTextPrimary
-                )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 400.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                BrandHeader(size = 40)
 
-                Text(
-                    text = "If an account with $email exists, a reset link has been sent. Check your inbox and spam folder.",
-                    fontSize = 14.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    color = AuthTextSecondary,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 20.sp
-                )
+                if (isSent) {
+                    Icon(
+                        imageVector = Icons.Default.MarkEmailRead,
+                        contentDescription = null,
+                        tint = Color(0xFF10B981),
+                        modifier = Modifier.size(56.dp)
+                    )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Check Your Email",
+                        fontSize = 23.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = AuthTextPrimary
+                    )
 
-                Button(
-                    onClick = onBackToLogin,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip, contentColor = AuthTextPrimary),
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) {
-                    Text("Back to Login", fontSize = 16.5.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AuthTextPrimary)
-                }
-            } else {
-                Text(
-                    text = "Find Your Account",
-                    fontSize = 24.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AuthTextPrimary
-                )
+                    Text(
+                        text = sentMessage.ifBlank {
+                            "If an account with that email exists, we've sent a password reset link. Check your inbox and spam folder."
+                        },
+                        fontSize = 14.5.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        color = AuthTextSecondary,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.testTag("forgot_sent_message")
+                    )
 
-                Text(
-                    text = "Enter your email to search for your account.",
-                    fontSize = 15.sp,
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Normal,
-                    color = AuthTextSecondary,
-                    textAlign = TextAlign.Center
-                )
+                    Text(
+                        text = "Tap the link in your email to reset your password in your browser, or paste the reset link below to reset right here in the app.",
+                        fontSize = 13.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        color = AppColors.textMuted,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 19.sp
+                    )
 
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it.replace(" ", "").lowercase() },
-                    textStyle = LocalTextStyle.current.copy(fontFamily = InterFontFamily, fontWeight = FontWeight.Normal),
-                    placeholder = { Text("Email address", color = AuthTextSecondary, fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(8.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = AuthCardDark,
-                        unfocusedContainerColor = AuthCardDark,
-                        focusedTextColor = AuthTextPrimary,
-                        unfocusedTextColor = AuthTextPrimary,
-                        focusedBorderColor = AuthBluePrimary,
-                        unfocusedBorderColor = AuthBorderDark
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("forgot_email_input")
-                )
+                    Spacer(modifier = Modifier.height(6.dp))
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
                     Button(
-                        onClick = onBackToLogin,
+                        onClick = onOpenResetWithToken,
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip, contentColor = AuthTextPrimary),
-                        modifier = Modifier.weight(1f).height(52.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = AuthBluePrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("forgot_open_reset_token_btn")
                     ) {
-                        Text("Cancel", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = AuthTextPrimary)
+                        Text(
+                            text = "I Have a Reset Link / Token",
+                            fontSize = 15.5.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
 
                     Button(
+                        onClick = onBackToLogin,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AppColors.bgChip,
+                            contentColor = AuthTextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("forgot_back_to_login_btn")
+                    ) {
+                        Text(
+                            text = "Back to Login",
+                            fontSize = 16.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = AuthTextPrimary
+                        )
+                    }
+
+                    TextButton(
                         onClick = {
-                            if (email.isNotBlank()) {
-                                isSent = true
+                            isSent = false
+                            error = ""
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("forgot_try_another_email_btn")
+                    ) {
+                        Text(
+                            text = "Didn't receive it? Try again",
+                            fontSize = 14.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AuthBluePrimary
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Reset Your Password",
+                        fontSize = 24.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = AuthTextPrimary
+                    )
+
+                    Text(
+                        text = "Enter the email address associated with your Feathered account and we'll send you a password reset link.",
+                        fontSize = 14.5.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        color = AuthTextSecondary,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 20.sp
+                    )
+
+                    if (error.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.dangerBg)
+                                .border(1.dp, AppColors.dangerText, RoundedCornerShape(8.dp))
+                                .padding(12.dp)
+                                .testTag("forgot_error_banner"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = error,
+                                color = AppColors.dangerText,
+                                fontSize = 13.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = {
+                            email = it.replace(" ", "").lowercase()
+                            if (error.isNotBlank()) error = ""
+                        },
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Normal
+                        ),
+                        placeholder = {
+                            Text(
+                                "Email address",
+                                color = AuthTextSecondary,
+                                fontSize = 16.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !loading,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitRequest() }),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = AuthCardDark,
+                            unfocusedContainerColor = AuthCardDark,
+                            focusedTextColor = AuthTextPrimary,
+                            unfocusedTextColor = AuthTextPrimary,
+                            focusedBorderColor = AuthBluePrimary,
+                            unfocusedBorderColor = AuthBorderDark
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("forgot_email_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onBackToLogin,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppColors.bgChip,
+                                contentColor = AuthTextPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                        ) {
+                            Text(
+                                "Cancel",
+                                fontSize = 16.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = AuthTextPrimary
+                            )
+                        }
+
+                        Button(
+                            onClick = submitRequest,
+                            enabled = !loading,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AuthBluePrimary,
+                                disabledContainerColor = AuthBluePrimary.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .testTag("forgot_send_link_btn")
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    "Sending...",
+                                    fontSize = 15.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            } else {
+                                Text(
+                                    "Send Link",
+                                    fontSize = 16.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = AppColors.border,
+                        thickness = 1.dp,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+
+                    TextButton(
+                        onClick = onOpenResetWithToken,
+                        enabled = !loading,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("forgot_have_token_link")
+                    ) {
+                        Text(
+                            text = "Already have a reset link or token?",
+                            fontSize = 14.5.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AuthBluePrimary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * ResetPasswordView - Native Step B (GET /api/users/reset-password?token=...)
+ * and Step C (POST /api/users/reset-password) without requiring deep links.
+ * Keeps raw tokens and passwords strictly in transient memory and clears them immediately on completion.
+ */
+@Composable
+fun ResetPasswordView(
+    onBackToForgot: () -> Unit,
+    onBackToLogin: () -> Unit,
+    onValidateToken: suspend (token: String) -> ResetTokenValidationResponse = {
+        UserApiService.validatePasswordResetToken(it)
+    },
+    onSubmitNewPassword: suspend (token: String, password: String, confirmPassword: String) -> PasswordResetResponse = { token, password, confirm ->
+        UserApiService.submitPasswordReset(token, password, confirm)
+    },
+    onResetSuccess: (String) -> Unit
+) {
+    var rawLinkOrToken by remember { mutableStateOf("") }
+    var verifiedToken by remember { mutableStateOf<String?>(null) }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showNewPassword by remember { mutableStateOf(false) }
+    var showConfirmPassword by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var verifying by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val isBusy = verifying || submitting
+
+    val clearSensitiveFields: () -> Unit = {
+        rawLinkOrToken = ""
+        verifiedToken = null
+        newPassword = ""
+        confirmPassword = ""
+    }
+
+    val verifyTokenStep: () -> Unit = {
+        error = ""
+        val extracted = extractResetTokenFromInput(rawLinkOrToken)
+        if (extracted.isBlank()) {
+            error = "Please paste the reset link from your email or enter your reset token."
+        } else {
+            verifying = true
+            coroutineScope.launch {
+                val res = onValidateToken(extracted)
+                verifying = false
+                if (res.valid) {
+                    verifiedToken = extracted
+                    rawLinkOrToken = ""
+                } else {
+                    verifiedToken = null
+                    error = res.error ?: "This password reset link is invalid or has expired."
+                }
+            }
+        }
+    }
+
+    val submitResetStep: () -> Unit = {
+        error = ""
+        val tokenToUse = verifiedToken.orEmpty()
+        when {
+            tokenToUse.isBlank() -> {
+                error = "Please verify your reset link first."
+            }
+            newPassword.length < 8 -> {
+                error = "Password must be at least 8 characters long."
+            }
+            newPassword != confirmPassword -> {
+                error = "Passwords do not match."
+            }
+            else -> {
+                submitting = true
+                coroutineScope.launch {
+                    val res = onSubmitNewPassword(tokenToUse, newPassword, confirmPassword)
+                    submitting = false
+                    if (res.success) {
+                        clearSensitiveFields()
+                        onResetSuccess(res.message)
+                    } else {
+                        error = res.message
+                    }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .testTag("reset_password_screen")
+    ) {
+        // Top Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = {
+                    clearSensitiveFields()
+                    onBackToForgot()
+                },
+                enabled = !isBusy,
+                modifier = Modifier.testTag("reset_back_btn")
+            ) {
+                Icon(
+                    imageVector = FeatheredIcons.BackChevron,
+                    contentDescription = "Back",
+                    tint = AuthTextPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Reset Password",
+                fontSize = 18.sp,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                color = AuthTextPrimary
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 400.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                BrandHeader(size = 40)
+
+                if (verifiedToken == null) {
+                    // STEP B — Verify Reset Token before showing new-password fields
+                    Text(
+                        text = "Verify Reset Link",
+                        fontSize = 23.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = AuthTextPrimary
+                    )
+
+                    Text(
+                        text = "Paste the reset link from your email (or the reset token) to verify it before creating a new password.",
+                        fontSize = 14.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        color = AuthTextSecondary,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 20.sp
+                    )
+
+                    if (error.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.dangerBg)
+                                .border(1.dp, AppColors.dangerText, RoundedCornerShape(8.dp))
+                                .padding(12.dp)
+                                .testTag("reset_token_error_banner"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = error,
+                                color = AppColors.dangerText,
+                                fontSize = 13.5.sp,
+                                fontFamily = InterFontFamily,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = rawLinkOrToken,
+                        onValueChange = {
+                            rawLinkOrToken = it
+                            if (error.isNotBlank()) error = ""
+                        },
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Normal
+                        ),
+                        placeholder = {
+                            Text(
+                                "Paste reset link or token",
+                                color = AuthTextSecondary,
+                                fontSize = 15.sp,
+                                fontFamily = InterFontFamily
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !verifying,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { verifyTokenStep() }),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = AuthCardDark,
+                            unfocusedContainerColor = AuthCardDark,
+                            focusedTextColor = AuthTextPrimary,
+                            unfocusedTextColor = AuthTextPrimary,
+                            focusedBorderColor = AuthBluePrimary,
+                            unfocusedBorderColor = AuthBorderDark
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_token_input")
+                    )
+
+                    Button(
+                        onClick = verifyTokenStep,
+                        enabled = !verifying,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AuthBluePrimary,
+                            disabledContainerColor = AuthBluePrimary.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("reset_verify_token_btn")
+                    ) {
+                        if (verifying) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "Verifying Link...",
+                                fontSize = 15.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            Text(
+                                "Verify Reset Link",
+                                fontSize = 16.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            clearSensitiveFields()
+                            onBackToForgot()
+                        },
+                        enabled = !verifying,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Request a new reset link",
+                            fontSize = 14.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AuthBluePrimary
+                        )
+                    }
+                } else {
+                    // STEP C — Token Verified: Enter & Confirm New Password
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF10B981).copy(alpha = if (AppColors.isLight) 0.12f else 0.22f))
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("reset_token_verified_badge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = null,
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Reset link verified. Enter your new password below.",
+                            color = if (AppColors.isLight) Color(0xFF065F46) else Color(0xFFA7F3D0),
+                            fontSize = 13.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Text(
+                        text = "Create New Password",
+                        fontSize = 23.sp,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = AuthTextPrimary
+                    )
+
+                    if (error.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.dangerBg)
+                                .border(1.dp, AppColors.dangerText, RoundedCornerShape(8.dp))
+                                .padding(12.dp)
+                                .testTag("reset_submit_error_banner"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = error,
+                                color = AppColors.dangerText,
+                                fontSize = 13.5.sp,
+                                fontFamily = InterFontFamily,
+                                textAlign = TextAlign.Center,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
+                    // New Password
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = newPassword,
+                            onValueChange = {
+                                newPassword = it
+                                if (error.isNotBlank()) error = ""
+                            },
+                            textStyle = LocalTextStyle.current.copy(
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal
+                            ),
+                            placeholder = {
+                                Text(
+                                    "New password (min 8 characters)",
+                                    color = AuthTextSecondary,
+                                    fontSize = 15.sp,
+                                    fontFamily = InterFontFamily
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !submitting,
+                            visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showNewPassword = !showNewPassword }) {
+                                    Icon(
+                                        imageVector = if (showNewPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = "Toggle password visibility",
+                                        tint = AuthTextSecondary
+                                    )
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = AuthCardDark,
+                                unfocusedContainerColor = AuthCardDark,
+                                focusedTextColor = AuthTextPrimary,
+                                unfocusedTextColor = AuthTextPrimary,
+                                focusedBorderColor = AuthBluePrimary,
+                                unfocusedBorderColor = AuthBorderDark
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reset_new_password_input")
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Must be at least 8 characters",
+                            fontSize = 12.sp,
+                            fontFamily = InterFontFamily,
+                            color = if (newPassword.length >= 8) Color(0xFF10B981) else AuthTextSecondary
+                        )
+                    }
+
+                    // Confirm New Password
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = {
+                            confirmPassword = it
+                            if (error.isNotBlank()) error = ""
+                        },
+                        textStyle = LocalTextStyle.current.copy(
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Normal
+                        ),
+                        placeholder = {
+                            Text(
+                                "Confirm new password",
+                                color = AuthTextSecondary,
+                                fontSize = 15.sp,
+                                fontFamily = InterFontFamily
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !submitting,
+                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                                Icon(
+                                    imageVector = if (showConfirmPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Toggle confirm password visibility",
+                                    tint = AuthTextSecondary
+                                )
                             }
                         },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitResetStep() }),
                         shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AuthBluePrimary),
-                        modifier = Modifier.weight(1f).height(52.dp)
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = AuthCardDark,
+                            unfocusedContainerColor = AuthCardDark,
+                            focusedTextColor = AuthTextPrimary,
+                            unfocusedTextColor = AuthTextPrimary,
+                            focusedBorderColor = AuthBluePrimary,
+                            unfocusedBorderColor = AuthBorderDark
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_confirm_password_input")
+                    )
+
+                    Button(
+                        onClick = submitResetStep,
+                        enabled = !submitting,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AuthBluePrimary,
+                            disabledContainerColor = AuthBluePrimary.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("reset_submit_password_btn")
                     ) {
-                        Text("Send Link", fontSize = 16.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, color = Color.White)
+                        if (submitting) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "Updating Password...",
+                                fontSize = 15.5.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        } else {
+                            Text(
+                                "Reset Password",
+                                fontSize = 16.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    TextButton(
+                        onClick = {
+                            clearSensitiveFields()
+                            onBackToLogin()
+                        },
+                        enabled = !submitting,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Back to Login",
+                            fontSize = 14.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AuthTextSecondary
+                        )
                     }
                 }
             }

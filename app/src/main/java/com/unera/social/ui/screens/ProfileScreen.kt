@@ -1246,10 +1246,10 @@ fun ProfileScreen(
                                         ?: onLikePost(post.id)
                                 },
                                 onOpenReactions = {
-                                    if (isGuest) onRequestAuth() else reactionsSheetPost = post
+                                    reactionsSheetPost = post
                                 },
                                 onComment = {
-                                    if (isGuest) onRequestAuth() else onCommentPost(post)
+                                    onCommentPost(post)
                                 },
                                 onSave = {
                                     if (isGuest) onRequestAuth() else onSavePost(post.id)
@@ -1320,10 +1320,10 @@ fun ProfileScreen(
                                         ?: onLikePost(post.id)
                                 },
                                 onOpenReactions = {
-                                    if (isGuest) onRequestAuth() else reactionsSheetPost = post
+                                    reactionsSheetPost = post
                                 },
                                 onComment = {
-                                    if (isGuest) onRequestAuth() else onCommentPost(post)
+                                    onCommentPost(post)
                                 },
                                 onSave = {
                                     if (isGuest) onRequestAuth() else onSavePost(post.id)
@@ -1398,10 +1398,10 @@ fun ProfileScreen(
                                         ?: onLikePost(post.id)
                                 },
                                 onOpenReactions = {
-                                    if (isGuest) onRequestAuth() else reactionsSheetPost = post
+                                    reactionsSheetPost = post
                                 },
                                 onComment = {
-                                    if (isGuest) onRequestAuth() else onCommentPost(post)
+                                    onCommentPost(post)
                                 },
                                 onSave = {
                                     if (isGuest) onRequestAuth() else onSavePost(post.id)
@@ -1467,10 +1467,10 @@ fun ProfileScreen(
                                         ?: onLikePost(post.id)
                                 },
                                 onOpenReactions = {
-                                    if (isGuest) onRequestAuth() else reactionsSheetPost = post
+                                    reactionsSheetPost = post
                                 },
                                 onComment = {
-                                    if (isGuest) onRequestAuth() else onCommentPost(post)
+                                    onCommentPost(post)
                                 },
                                 onSave = {
                                     if (isGuest) onRequestAuth() else onSavePost(post.id)
@@ -1821,7 +1821,7 @@ fun ProfileScreen(
                         ?: onLikePost(galleryPost.id)
                 },
                 onComment = {
-                    if (isGuest) onRequestAuth() else onCommentPost(galleryPost)
+                    onCommentPost(galleryPost)
                 },
                 onShare = {
                     if (isGuest) onRequestAuth()

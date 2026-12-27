@@ -13,10 +13,25 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 data class AuthResult(
     val user: User,
     val token: String
+)
+
+data class PasswordResetResponse(
+    val success: Boolean,
+    val message: String,
+    val isRateLimited: Boolean = false,
+    val retryAfterSeconds: Int? = null
+)
+
+data class ResetTokenValidationResponse(
+    val valid: Boolean,
+    val error: String? = null,
+    val isRateLimited: Boolean = false,
+    val retryAfterSeconds: Int? = null
 )
 
 /**
@@ -531,6 +546,272 @@ object UserApiService {
         } catch (e: Exception) {
             e.printStackTrace()
             Result.failure(e)
+        }
+    }
+
+    private fun parseRetryAfterSeconds(conn: HttpURLConnection): Int? {
+        val raw = conn.getHeaderField("Retry-After")?.trim().orEmpty()
+        return raw.toIntOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun formatRateLimitMessage(serverMsg: String?, retryAfterSeconds: Int?): String {
+        val cleanServer = serverMsg?.trim().takeIf { !it.isNullOrBlank() }
+        if (cleanServer != null) return cleanServer
+        return when {
+            retryAfterSeconds == null -> "Too many requests. Please wait a few minutes and try again."
+            retryAfterSeconds >= 60 -> {
+                val mins = (retryAfterSeconds + 59) / 60
+                val unit = if (mins == 1) "minute" else "minutes"
+                "Too many requests. Please wait about $mins $unit and try again."
+            }
+            else -> "Too many requests. Please wait $retryAfterSeconds seconds and try again."
+        }
+    }
+
+    /**
+     * Step A — Request a password reset email.
+     * POST https://featheredsocial.site/api/users/forgot-password
+     * Body: { "email": "user@example.com" }
+     */
+    suspend fun requestPasswordReset(email: String): PasswordResetResponse = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isBlank()) {
+            return@withContext PasswordResetResponse(
+                success = false,
+                message = "Please enter your email address."
+            )
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$BASE_URL/api/users/forgot-password")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+
+            val payload = JSONObject().apply {
+                put("email", cleanEmail)
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
+            }
+
+            val responseCode = conn.responseCode
+            val retryAfter = if (responseCode == 429) parseRetryAfterSeconds(conn) else null
+            val stream = if (responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() }.trim() }.orEmpty()
+
+            val json = try {
+                if (responseText.startsWith("{")) JSONObject(responseText) else null
+            } catch (_: Exception) {
+                null
+            }
+
+            return@withContext when {
+                responseCode in 200..299 -> {
+                    val ok = json?.optBoolean("success", true) ?: true
+                    val msg = json?.optString("message").takeIf { !it.isNullOrBlank() }
+                        ?: "If an account with that email exists, we've sent a password reset link. Please check your inbox and spam folder."
+                    PasswordResetResponse(success = ok, message = msg)
+                }
+                responseCode == 429 -> {
+                    val serverMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                    PasswordResetResponse(
+                        success = false,
+                        message = formatRateLimitMessage(serverMsg, retryAfter),
+                        isRateLimited = true,
+                        retryAfterSeconds = retryAfter
+                    )
+                }
+                else -> {
+                    val errMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                        ?: if (responseCode == 400) "Please enter a valid email address." else "Unable to send reset link right now. Please try again."
+                    PasswordResetResponse(success = false, message = errMsg)
+                }
+            }
+        } catch (_: Exception) {
+            PasswordResetResponse(
+                success = false,
+                message = "Network error. Please check your internet connection and try again."
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Step B — Validate a password reset token before showing the new-password inputs.
+     * GET https://featheredsocial.site/api/users/reset-password?token=<RAW_TOKEN>
+     * Note: Never logs or persists the raw token.
+     */
+    suspend fun validatePasswordResetToken(rawToken: String): ResetTokenValidationResponse = withContext(Dispatchers.IO) {
+        val cleanToken = rawToken.trim()
+        if (cleanToken.isBlank()) {
+            return@withContext ResetTokenValidationResponse(
+                valid = false,
+                error = "Please enter or paste your password reset link or token."
+            )
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val encodedToken = URLEncoder.encode(cleanToken, "UTF-8")
+            val url = URL("$BASE_URL/api/users/reset-password?token=$encodedToken")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+
+            val responseCode = conn.responseCode
+            val retryAfter = if (responseCode == 429) parseRetryAfterSeconds(conn) else null
+            val stream = if (responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() }.trim() }.orEmpty()
+
+            val json = try {
+                if (responseText.startsWith("{")) JSONObject(responseText) else null
+            } catch (_: Exception) {
+                null
+            }
+
+            return@withContext when {
+                responseCode in 200..299 -> {
+                    val isValid = json?.optBoolean("valid", true) ?: true
+                    val err = if (isValid) null else (json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: "This password reset link is invalid or has expired.")
+                    ResetTokenValidationResponse(valid = isValid, error = err)
+                }
+                responseCode == 429 -> {
+                    val serverMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                    ResetTokenValidationResponse(
+                        valid = false,
+                        error = formatRateLimitMessage(serverMsg, retryAfter),
+                        isRateLimited = true,
+                        retryAfterSeconds = retryAfter
+                    )
+                }
+                else -> {
+                    val errMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                        ?: "This password reset link is invalid or has expired."
+                    ResetTokenValidationResponse(valid = false, error = errMsg)
+                }
+            }
+        } catch (_: Exception) {
+            ResetTokenValidationResponse(
+                valid = false,
+                error = "Network error while verifying reset link. Please try again."
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Step C — Submit the new password with a verified reset token.
+     * POST https://featheredsocial.site/api/users/reset-password
+     * Body: { "token": "<RAW_TOKEN>", "password": "...", "confirmPassword": "..." }
+     * Note: Never logs or persists the raw token or password.
+     */
+    suspend fun submitPasswordReset(
+        rawToken: String,
+        password: String,
+        confirmPassword: String
+    ): PasswordResetResponse = withContext(Dispatchers.IO) {
+        val cleanToken = rawToken.trim()
+        if (cleanToken.isBlank()) {
+            return@withContext PasswordResetResponse(
+                success = false,
+                message = "Reset token is missing. Please request a new password reset link."
+            )
+        }
+        if (password.length < 8) {
+            return@withContext PasswordResetResponse(
+                success = false,
+                message = "Password must be at least 8 characters long."
+            )
+        }
+        if (password != confirmPassword) {
+            return@withContext PasswordResetResponse(
+                success = false,
+                message = "Passwords do not match."
+            )
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("$BASE_URL/api/users/reset-password")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", USER_AGENT)
+            }
+
+            val payload = JSONObject().apply {
+                put("token", cleanToken)
+                put("password", password)
+                put("confirmPassword", confirmPassword)
+            }
+            OutputStreamWriter(conn.outputStream, "UTF-8").use {
+                it.write(payload.toString())
+                it.flush()
+            }
+
+            val responseCode = conn.responseCode
+            val retryAfter = if (responseCode == 429) parseRetryAfterSeconds(conn) else null
+            val stream = if (responseCode in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() }.trim() }.orEmpty()
+
+            val json = try {
+                if (responseText.startsWith("{")) JSONObject(responseText) else null
+            } catch (_: Exception) {
+                null
+            }
+
+            return@withContext when {
+                responseCode in 200..299 -> {
+                    val ok = json?.optBoolean("success", true) ?: true
+                    val msg = json?.optString("message").takeIf { !it.isNullOrBlank() }
+                        ?: "Your password has been reset successfully. You can now log in with your new password."
+                    PasswordResetResponse(success = ok, message = msg)
+                }
+                responseCode == 429 -> {
+                    val serverMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                    PasswordResetResponse(
+                        success = false,
+                        message = formatRateLimitMessage(serverMsg, retryAfter),
+                        isRateLimited = true,
+                        retryAfterSeconds = retryAfter
+                    )
+                }
+                else -> {
+                    val errMsg = json?.optString("error").takeIf { !it.isNullOrBlank() }
+                        ?: json?.optString("message").takeIf { !it.isNullOrBlank() }
+                        ?: "Unable to reset password. Your link may have expired or already been used."
+                    PasswordResetResponse(success = false, message = errMsg)
+                }
+            }
+        } catch (_: Exception) {
+            PasswordResetResponse(
+                success = false,
+                message = "Network error while resetting password. Please try again."
+            )
+        } finally {
+            conn?.disconnect()
         }
     }
 

@@ -331,25 +331,27 @@ object FeedInteractionApiService {
         val isEvent = post.event != null || post.postType == "event"
         val isStory = post.story != null || post.postType == "story"
 
+        val viewerQuery = if (viewerId > 0L) "?viewerId=$viewerId" else ""
+        val groupViewerQuery = if (viewerId > 0L) "&viewerId=$viewerId" else ""
         val endpointUrl = when {
-            isGroup -> "$BASE_URL/api/group-post-comments?post_id=${post.id}&viewerId=$viewerId"
+            isGroup -> "$BASE_URL/api/group-post-comments?post_id=${post.id}$groupViewerQuery"
             isMusic -> {
                 val songId = post.song?.id?.toLongOrNull() ?: post.id
-                "$BASE_URL/api/songs/$songId/comments?viewerId=$viewerId"
+                "$BASE_URL/api/songs/$songId/comments$viewerQuery"
             }
             isProduct -> {
                 val productId = post.product?.id ?: post.id
-                "$BASE_URL/api/products/$productId/reviews?viewerId=$viewerId"
+                "$BASE_URL/api/products/$productId/reviews$viewerQuery"
             }
             isEvent -> {
                 val eventId = post.event?.id ?: post.id
-                "$BASE_URL/api/events/$eventId/comments?viewerId=$viewerId"
+                "$BASE_URL/api/events/$eventId/comments$viewerQuery"
             }
             isStory -> {
                 val storyId = post.story?.id ?: post.id
-                "$BASE_URL/api/stories/$storyId/comments?viewerId=$viewerId"
+                "$BASE_URL/api/stories/$storyId/comments$viewerQuery"
             }
-            else -> "$BASE_URL/api/posts/${post.id}/comments?viewerId=$viewerId"
+            else -> "$BASE_URL/api/posts/${post.id}/comments$viewerQuery"
         }
 
         try {
@@ -360,7 +362,9 @@ object FeedInteractionApiService {
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("x-user-id", viewerId.toString())
+                if (viewerId > 0L) {
+                    setRequestProperty("x-user-id", viewerId.toString())
+                }
             }
 
             if (conn.responseCode in 200..299) {

@@ -21,6 +21,8 @@ class FeatheredApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         FeedDiskCache.init(this)
+        com.unera.social.notifications.OfflineLocalNotificationManager.ensureNotificationChannels(this)
+        com.unera.social.notifications.OfflineLocalNotificationManager.syncAllReminderSchedules(this, forceReschedule = false)
 
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

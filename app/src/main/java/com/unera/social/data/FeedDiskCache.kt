@@ -66,6 +66,8 @@ object FeedDiskCache {
         val hasReactionOverride: Boolean = false,
         val commentsCount: Int? = null,
         val sharesCount: Int? = null,
+        val linkPreview: com.unera.social.model.LinkPreview? = null,
+        val hasLinkPreviewOverride: Boolean = false,
         val updatedAtMs: Long = System.currentTimeMillis()
     )
 
@@ -406,6 +408,8 @@ object FeedDiskCache {
             hasReactionOverride = true,
             commentsCount = updated.commentsCount,
             sharesCount = updated.sharesCount,
+            linkPreview = updated.linkPreview,
+            hasLinkPreviewOverride = true,
             updatedAtMs = System.currentTimeMillis()
         )
         parsedMemoryCache.keys.toList().forEach { key ->
@@ -439,6 +443,8 @@ object FeedDiskCache {
             hasReactionOverride = true,
             commentsCount = commentsCount ?: existing?.commentsCount,
             sharesCount = sharesCount ?: existing?.sharesCount,
+            linkPreview = existing?.linkPreview,
+            hasLinkPreviewOverride = existing?.hasLinkPreviewOverride == true,
             updatedAtMs = System.currentTimeMillis()
         )
         parsedMemoryCache.keys.toList().forEach { key ->
@@ -590,7 +596,8 @@ object FeedDiskCache {
                     isLiked = edit.isLiked ?: post.isLiked,
                     myReaction = if (edit.hasReactionOverride) edit.userReaction else (edit.userReaction ?: post.myReaction),
                     commentsCount = edit.commentsCount ?: post.commentsCount,
-                    sharesCount = edit.sharesCount ?: post.sharesCount
+                    sharesCount = edit.sharesCount ?: post.sharesCount,
+                    linkPreview = if (edit.hasLinkPreviewOverride) edit.linkPreview else (edit.linkPreview ?: post.linkPreview)
                 )
             } else {
                 post
@@ -628,6 +635,11 @@ object FeedDiskCache {
                         }
                         edit.commentsCount?.let { put("commentsCount", it) }
                         edit.sharesCount?.let { put("sharesCount", it) }
+                        if (edit.hasLinkPreviewOverride) {
+                            put("hasLinkPreviewOverride", true)
+                            if (edit.linkPreview != null) put("linkPreview", LinkPreviewService.toJsonObject(edit.linkPreview))
+                            else put("linkPreview", JSONObject.NULL)
+                        }
                         put("updatedAtMs", edit.updatedAtMs)
                     }
                     editsObj.put(id.toString(), eo)
@@ -669,6 +681,10 @@ object FeedDiskCache {
                         val parsedReact = if (eo.has("userReaction") && !eo.isNull("userReaction")) {
                             eo.optString("userReaction").takeIf { it.isNotBlank() && it != "null" }
                         } else null
+                        val hasLinkOv = eo.optBoolean("hasLinkPreviewOverride", false)
+                        val parsedLinkOv = if (eo.has("linkPreview") && !eo.isNull("linkPreview")) {
+                            LinkPreviewService.parseLinkPreviewJson(eo.optJSONObject("linkPreview"))
+                        } else null
                         localEdits[id] = LocalPostEdit(
                             content = if (eo.has("content") && !eo.isNull("content")) eo.optString("content") else null,
                             likesCount = if (eo.has("likesCount")) eo.optInt("likesCount") else null,
@@ -677,6 +693,8 @@ object FeedDiskCache {
                             hasReactionOverride = hasReactOv,
                             commentsCount = if (eo.has("commentsCount")) eo.optInt("commentsCount") else null,
                             sharesCount = if (eo.has("sharesCount")) eo.optInt("sharesCount") else null,
+                            linkPreview = parsedLinkOv,
+                            hasLinkPreviewOverride = hasLinkOv,
                             updatedAtMs = updatedAt
                         )
                     }

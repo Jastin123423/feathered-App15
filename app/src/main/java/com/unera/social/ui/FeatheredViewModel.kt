@@ -8,6 +8,7 @@ import com.unera.social.data.AppForegroundState
 import com.unera.social.data.BackgroundsApiService
 import com.unera.social.data.EventsApiService
 import com.unera.social.data.FeedDiskCache
+import com.unera.social.data.LinkPreviewService
 import com.unera.social.data.GroupsApiService
 import com.unera.social.data.GroupMemberInfo
 import com.unera.social.data.MarketplaceApiService
@@ -488,6 +489,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         FeedDiskCache.init(context)
+        LinkPreviewService.init(context)
         BackgroundsApiService.initCache(context)
         launchSafe {
             BackgroundsApiService.fetchBackgrounds(context)
@@ -2913,7 +2915,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         location: String? = null,
         backgroundStyle: String? = null,
         taggedUsers: List<Long> = emptyList(),
-        explicitMediaType: String? = null
+        explicitMediaType: String? = null,
+        linkPreview: LinkPreview? = null
     ) {
         if (_uiState.value.isGuest || !_uiState.value.isLoggedIn) {
             openAuth("login")
@@ -3219,6 +3222,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     excludeUserId = currentUser.id
                 )).distinct().filter { it > 0L && it != currentUser.id }
 
+                val effectiveLinkPreview = if (!isMediaPost && resolvedBackground == null) linkPreview else null
+
                 // SINGLE FINAL INSERT — images AND videos use /api/posts
                 val livePost = PostsApiService.createPost(
                     userId = currentUser.id,
@@ -3235,7 +3240,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     background = resolvedBackground,
                     taggedUsers = resolvedPostMentionIds,
                     type = postType,
-                    visibility = "public"
+                    visibility = "public",
+                    linkPreview = effectiveLinkPreview
                 )
 
                 val newPost = Post(
@@ -3254,12 +3260,20 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     postType = postType,
                     videoUrl = primaryVideoUrl,
                     mediaType = finalMediaType,
+                    linkPreview = effectiveLinkPreview,
                     likesCount = 0,
                     commentsCount = 0,
                     sharesCount = 0
                 )
 
-                val resolvedPost = (livePost?.copy(author = currentUser) ?: newPost)
+                val resolvedPost = (livePost?.copy(
+                    author = currentUser,
+                    linkPreview = livePost.linkPreview ?: effectiveLinkPreview
+                ) ?: newPost)
+                if (resolvedPost.linkPreview != null) {
+                    LinkPreviewService.cachePreview(resolvedPost.linkPreview)
+                }
+                FeedDiskCache.recordPostCreated(resolvedPost, currentUser.id)
 
                 _uiState.update { state ->
                     state.copy(
@@ -9456,6 +9470,22 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             val errorMsg = result.exceptionOrNull()?.message ?: "Signup failed. Please try again."
             Pair(false, errorMsg)
         }
+    }
+
+    suspend fun requestPasswordReset(email: String): com.unera.social.data.PasswordResetResponse {
+        return UserApiService.requestPasswordReset(email)
+    }
+
+    suspend fun validatePasswordResetToken(rawToken: String): com.unera.social.data.ResetTokenValidationResponse {
+        return UserApiService.validatePasswordResetToken(rawToken)
+    }
+
+    suspend fun submitPasswordReset(
+        rawToken: String,
+        password: String,
+        confirmPassword: String
+    ): com.unera.social.data.PasswordResetResponse {
+        return UserApiService.submitPasswordReset(rawToken, password, confirmPassword)
     }
 
     fun logoutUser() {

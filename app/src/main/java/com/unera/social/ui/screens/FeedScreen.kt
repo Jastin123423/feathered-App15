@@ -772,11 +772,7 @@ fun FeedScreen(
                         else onReactPost?.invoke(post.id, reaction) ?: onLikePost(post.id)
                     },
                     onComment = {
-                        if (isGuest) {
-                            onRequestAuth()
-                        } else {
-                            onCommentPost(post)
-                        }
+                        onCommentPost(post)
                     },
                     onShare = {
                         if (isGuest) {
@@ -805,7 +801,7 @@ fun FeedScreen(
                         }
                     },
                     onOpenReactions = {
-                        if (isGuest) onRequestAuth() else reactionsSheetPost = post
+                        reactionsSheetPost = post
                     },
                     onOpenProduct = { onOpenProduct?.invoke(it) },
                     onOpenEvent = { onOpenEvent?.invoke(it) },
@@ -1035,7 +1031,7 @@ fun FeedScreen(
                     onReact = { reaction -> onReactPost?.invoke(currentPost.id, reaction) ?: onLikePost(currentPost.id) },
                     onComment = {
                         galleryState = null
-                        if (isGuest) onRequestAuth() else onCommentPost(currentPost)
+                        onCommentPost(currentPost)
                     },
                     onShare = {
                         galleryState = null
@@ -1155,7 +1151,9 @@ fun FeedScreen(
                 onOpenProduct = { onOpenProduct?.invoke(it) },
                 onOpenEvent = { onOpenEvent?.invoke(it) },
                 onOpenGroup = { onOpenGroup?.invoke(it) },
-                onPlayMusic = { onPlayMusic?.invoke(it) }
+                onPlayMusic = { onPlayMusic?.invoke(it) },
+                isGuest = isGuest,
+                onRequestAuth = onRequestAuth
             )
         }
 
@@ -2442,6 +2440,17 @@ fun WebPostCard(
                             onImageClick = { idx -> onOpenGallery(sharedMediaList, idx) }
                         )
                     }
+                } else if (!hasSharedMedia && !hasSharedBackground &&
+                    sharedPost.product == null && sharedPost.event == null &&
+                    sharedPost.song == null && sharedPost.story == null &&
+                    sharedPost.postType != "story"
+                ) {
+                    com.unera.social.ui.components.PostLinkPreviewSection(
+                        persistedPreview = sharedPost.linkPreview,
+                        postContent = resolvedSharedBody,
+                        mediaTier = mediaTier,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                 }
             } else {
                 // Regular non-shared post handling
@@ -2586,6 +2595,13 @@ fun WebPostCard(
                                 onImageClick = { idx -> onOpenGallery(mediaList, idx) }
                             )
                         }
+                    } else if (!hasMedia) {
+                        com.unera.social.ui.components.PostLinkPreviewSection(
+                            persistedPreview = post.linkPreview,
+                            postContent = postBodyText,
+                            mediaTier = mediaTier,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
                     }
                 }
             }

@@ -146,7 +146,9 @@ data class LinkPreview(
     val title: String,
     val description: String = "",
     val image: String? = null,
-    val domain: String = ""
+    val domain: String = "",
+    val siteName: String = "",
+    val isFaviconOnly: Boolean = false
 )
 
 data class Comment(

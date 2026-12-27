@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
         }
         FcmTokenManager.createNotificationChannel(this)
         IncomingCallNotificationManager.ensureCallChannel(this)
+        com.unera.social.notifications.OfflineLocalNotificationManager.ensureNotificationChannels(this)
         ThemePreferences.init(this)
         pendingCallIntentState.value = intent
         enableEdgeToEdge()
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         IncomingCallCoordinator.onActivityStarted()
+        com.unera.social.notifications.OfflineLocalNotificationManager.onAppOpened(this)
     }
 
     override fun onStop() {
@@ -152,10 +154,54 @@ fun FeatheredApp(
         }
     }
 
+    LaunchedEffect(pendingIntent) {
+        if (pendingIntent != null) {
+            val offlineTarget = com.unera.social.notifications.OfflineLocalNotificationManager
+                .extractNavTargetFromIntent(pendingIntent)
+            if (offlineTarget != null) {
+                com.unera.social.notifications.OfflineLocalNotificationManager
+                    .clearNavTargetExtras(pendingIntent)
+                when (offlineTarget) {
+                    "feed" -> viewModel.setScreen(Screen.FEED)
+                    "notifications" -> {
+                        viewModel.setScreen(Screen.FEED)
+                        if (uiState.isLoggedIn && !uiState.isGuest) {
+                            viewModel.setShowNotificationsOverlay(true)
+                        }
+                    }
+                    "messages" -> {
+                        if (uiState.isLoggedIn && !uiState.isGuest) {
+                            viewModel.setScreen(Screen.MESSAGES)
+                        } else {
+                            viewModel.setScreen(Screen.FEED)
+                        }
+                    }
+                    "discover_people" -> viewModel.setScreen(Screen.DISCOVER_PEOPLE)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.currentScreen, uiState.showNotificationsOverlay) {
+        val feature = when {
+            uiState.showNotificationsOverlay -> "notifications"
+            uiState.currentScreen == Screen.FEED -> "feed"
+            uiState.currentScreen == Screen.STORY_FEED -> "story_feed"
+            uiState.currentScreen == Screen.REELS -> "reels"
+            uiState.currentScreen == Screen.MESSAGES -> "messages"
+            uiState.currentScreen == Screen.DISCOVER_PEOPLE -> "discover_people"
+            else -> null
+        }
+        com.unera.social.notifications.OfflineLocalNotificationManager.setActiveFeature(feature)
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         Log.d("FeatheredApp", "POST_NOTIFICATIONS permission granted: $isGranted")
+        if (isGranted) {
+            com.unera.social.notifications.OfflineLocalNotificationManager.onNotificationPermissionGranted(context)
+        }
     }
 
     val callPermissionsLauncher = rememberLauncherForActivityResult(
@@ -521,6 +567,8 @@ fun FeatheredApp(
                         onLikeComment = { postId, commentId -> viewModel.likeComment(postId, commentId) },
                         onDeleteComment = { postId, commentId -> viewModel.deleteComment(postId, commentId) },
                         onToggleHideComment = { postId, commentId, isHidden -> viewModel.hideComment(postId, commentId, isHidden) },
+                        isGuest = uiState.isGuest || !uiState.isLoggedIn,
+                        onRequestAuth = { viewModel.openAuth("login") },
                         onStoryClick = { userId ->
                             val st = uiState.stories.find { it.author.id == userId }
                             if (st != null) {
@@ -1011,6 +1059,7 @@ fun FeatheredApp(
                 Screen.SETTINGS -> {
                     SettingsScreen(
                         currentUser = uiState.currentUser,
+                        isGuest = uiState.isGuest || !uiState.isLoggedIn,
                         isLightMode = uiState.isLightMode,
                         onToggleLightMode = { enabled -> viewModel.setLightMode(enabled) },
                         onClose = { viewModel.setScreen(Screen.FEED) },
@@ -1058,6 +1107,9 @@ fun FeatheredApp(
                         onClose = { viewModel.setScreen(Screen.FEED) },
                         onLogin = { email, pass -> viewModel.loginUser(email, pass) },
                         onSignup = { u, e, p, nat, loc, bday, gen -> viewModel.registerUser(u, e, p, nat, loc, bday, gen) },
+                        onRequestPasswordReset = { email -> viewModel.requestPasswordReset(email) },
+                        onValidateResetToken = { token -> viewModel.validatePasswordResetToken(token) },
+                        onSubmitPasswordReset = { token, pass, confirm -> viewModel.submitPasswordReset(token, pass, confirm) },
                         onContinueAsGuest = { viewModel.continueAsGuest() },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1287,7 +1339,7 @@ fun FeatheredApp(
             allUsers = allKnownUsers,
             initialOpenPicker = uiState.createPostInitialPicker,
             onDismiss = { viewModel.setShowCreatePostDialog(false) },
-            onSubmit = { content, mediaUrl, mediaUrls, feeling, location, background, taggedUsers, mediaType ->
+            onSubmit = { content, mediaUrl, mediaUrls, feeling, location, background, taggedUsers, mediaType, linkPreview ->
                 viewModel.createPost(
                     context = context,
                     content = content,
@@ -1297,7 +1349,8 @@ fun FeatheredApp(
                     location = location,
                     backgroundStyle = background,
                     taggedUsers = taggedUsers,
-                    explicitMediaType = mediaType
+                    explicitMediaType = mediaType,
+                    linkPreview = linkPreview
                 )
             },
             onCreateEventClick = {
@@ -1314,6 +1367,8 @@ fun FeatheredApp(
         DiscussionsSheetDialog(
             post = selectedPost,
             currentUser = uiState.currentUser,
+            isGuest = uiState.isGuest || !uiState.isLoggedIn,
+            onRequestAuth = { viewModel.openAuth("login") },
             isFollowing = selectedPost.author.isFollowing,
             allUsers = allKnownUsers,
             postTarget = uiState.notificationPostTarget,
@@ -1649,6 +1704,8 @@ fun FeatheredApp(
         MusicCommentsSheet(
             track = uiState.activeDiscussionTrack,
             currentUser = uiState.currentUser,
+            isGuest = uiState.isGuest || !uiState.isLoggedIn,
+            onRequestAuth = { viewModel.openAuth("login") },
             comments = uiState.songComments[uiState.activeDiscussionTrack!!.id] ?: emptyList(),
             onClose = { viewModel.closeSongDiscussions() },
             onAddComment = { text ->
@@ -1682,6 +1739,9 @@ fun FeatheredApp(
             onClose = { viewModel.continueAsGuest() },
             onLogin = { email, pass -> viewModel.loginUser(email, pass) },
             onSignup = { u, e, p, nat, loc, bday, gen -> viewModel.registerUser(u, e, p, nat, loc, bday, gen) },
+            onRequestPasswordReset = { email -> viewModel.requestPasswordReset(email) },
+            onValidateResetToken = { token -> viewModel.validatePasswordResetToken(token) },
+            onSubmitPasswordReset = { token, pass, confirm -> viewModel.submitPasswordReset(token, pass, confirm) },
             onContinueAsGuest = { viewModel.continueAsGuest() },
             modifier = Modifier.fillMaxSize()
         )

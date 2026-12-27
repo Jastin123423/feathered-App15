@@ -582,7 +582,10 @@ object VideosApiService {
             ?: obj.optString("author_avatar").takeIf { it.isNotBlank() && it != "null" }
             ?: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=800"
 
-        val isVerified = userObj?.optBoolean("is_verified", false) ?: false
+        val isVerified = (userObj?.optBoolean("is_verified", false) == true) ||
+            (userObj?.optInt("is_verified", 0) == 1) ||
+            obj.optBoolean("is_verified", false) ||
+            (obj.optInt("is_verified", 0) == 1)
         val author = User(
             id = userId,
             name = authorName,

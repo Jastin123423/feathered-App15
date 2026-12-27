@@ -108,7 +108,7 @@ fun CreatePostModal(
     initialMediaUrl: String? = null,
     initialOpenPicker: String? = null,
     onDismiss: () -> Unit,
-    onSubmit: (content: String, mediaUrl: String?, mediaUrls: List<String>, feeling: String?, location: String?, backgroundStyle: String?, taggedUsers: List<Long>, mediaType: String?) -> Unit,
+    onSubmit: (content: String, mediaUrl: String?, mediaUrls: List<String>, feeling: String?, location: String?, backgroundStyle: String?, taggedUsers: List<Long>, mediaType: String?, linkPreview: LinkPreview?) -> Unit,
     onCreateEventClick: (() -> Unit)? = null,
     onPhotoClick: (() -> Unit)? = null,
     onVideoClick: (() -> Unit)? = null
@@ -186,10 +186,48 @@ fun CreatePostModal(
     val hasActiveBackground = (activeRemoteBackground != null) || (activeBackground != null && activeBackground?.id != "none")
     val canPost = content.isNotBlank() || mediaUrls.isNotEmpty() || hasActiveBackground
 
-    // Link detection for link preview
+    // Automatic link detection & debounced Facebook-style metadata preview
     val detectedUrl = remember(content) {
-        val regex = Regex("""https?://[^\s]+""")
-        regex.find(content)?.value
+        com.unera.social.data.LinkPreviewService.extractFirstValidUrl(content)
+    }
+    var linkPreview by remember { mutableStateOf<LinkPreview?>(null) }
+    var isFetchingLinkPreview by remember { mutableStateOf(false) }
+    var dismissedPreviewUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(detectedUrl, dismissedPreviewUrl, mediaUrls.isEmpty(), hasActiveBackground) {
+        if (mediaUrls.isNotEmpty() || hasActiveBackground) {
+            isFetchingLinkPreview = false
+            return@LaunchedEffect
+        }
+        val url = detectedUrl
+        if (url == null) {
+            linkPreview = null
+            isFetchingLinkPreview = false
+            dismissedPreviewUrl = null
+            return@LaunchedEffect
+        }
+        if (url == dismissedPreviewUrl) {
+            linkPreview = null
+            isFetchingLinkPreview = false
+            return@LaunchedEffect
+        }
+        // Avoid duplicate fetch if already loaded for this exact URL
+        if (linkPreview?.url == url) {
+            isFetchingLinkPreview = false
+            return@LaunchedEffect
+        }
+        // Instant RAM cache hit skips debounce & loading flicker
+        val cached = com.unera.social.data.LinkPreviewService.getCachedPreview(url)
+        if (cached != null) {
+            linkPreview = cached
+            isFetchingLinkPreview = false
+            return@LaunchedEffect
+        }
+        isFetchingLinkPreview = true
+        kotlinx.coroutines.delay(450L) // Debounce typing; auto-cancelled if user pastes another URL
+        val fetched = com.unera.social.data.LinkPreviewService.fetchPreview(url)
+        linkPreview = fetched
+        isFetchingLinkPreview = false
     }
 
     val buildFinalBackgroundStyle: () -> String? = {
@@ -546,6 +584,9 @@ fun CreatePostModal(
                                             excludeUserId = currentUser.id
                                         )
                                         val allTaggedIds = (taggedUsers.toList() + mentionedIds).distinct()
+                                        val activeLinkPreview = if (mediaUrls.isEmpty() && !hasActiveBackground && detectedUrl != null && detectedUrl != dismissedPreviewUrl) {
+                                            linkPreview
+                                        } else null
                                         onSubmit(
                                             content,
                                             mediaUrls.firstOrNull(),
@@ -554,7 +595,8 @@ fun CreatePostModal(
                                             selectedLocation,
                                             backgroundStyleValue,
                                             allTaggedIds,
-                                            resolvedType
+                                            resolvedType,
+                                            activeLinkPreview
                                         )
                                         onDismiss()
                                     }
@@ -1051,35 +1093,32 @@ fun CreatePostModal(
                                 }
                             }
 
-                            // Link Preview Card
-                            if (detectedUrl != null && mediaUrls.isEmpty()) {
-                                item {
-                                    Card(
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = CardDefaults.cardColors(containerColor = AppColors.bgCard),
-                                        border = BorderStroke(1.dp, AppColors.border),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(AppColors.primaryBlue.copy(alpha = 0.16f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Default.Link, contentDescription = null, tint = AppColors.primaryBlue)
-                                            }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("Link Preview", fontSize = 13.sp, color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.SemiBold)
-                                                Text(detectedUrl, fontSize = 14.sp, color = AppColors.primaryBlue, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
+                            // Facebook-style Automatic Link Preview Card
+                            if (detectedUrl != null && detectedUrl != dismissedPreviewUrl && mediaUrls.isEmpty() && !hasActiveBackground) {
+                                item(key = "composer_link_preview") {
+                                    val activePreview = linkPreview
+                                    when {
+                                        isFetchingLinkPreview -> {
+                                            com.unera.social.ui.components.LinkPreviewLoadingCard(
+                                                url = detectedUrl,
+                                                onDismiss = {
+                                                    dismissedPreviewUrl = detectedUrl
+                                                    linkPreview = null
+                                                    isFetchingLinkPreview = false
+                                                },
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                        activePreview != null -> {
+                                            com.unera.social.ui.components.FacebookLinkPreviewCard(
+                                                preview = activePreview,
+                                                isComposerMode = true,
+                                                onRemove = {
+                                                    dismissedPreviewUrl = detectedUrl
+                                                    linkPreview = null
+                                                },
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1737,6 +1776,9 @@ fun CreatePostModal(
                                     if (canPost) {
                                         val resolvedType = if (mediaUrls.isNotEmpty()) (if (isVideoMedia) "video" else "image") else null
                                         val backgroundStyleValue = if (mediaUrls.isNotEmpty()) null else buildFinalBackgroundStyle()
+                                        val activeLinkPreview = if (mediaUrls.isEmpty() && !hasActiveBackground && detectedUrl != null && detectedUrl != dismissedPreviewUrl) {
+                                            linkPreview
+                                        } else null
                                         onSubmit(
                                             content,
                                             mediaUrls.firstOrNull(),
@@ -1745,7 +1787,8 @@ fun CreatePostModal(
                                             selectedLocation,
                                             backgroundStyleValue,
                                             taggedUsers.toList(),
-                                            resolvedType
+                                            resolvedType,
+                                            activeLinkPreview
                                         )
                                         onDismiss()
                                     }
@@ -1816,7 +1859,7 @@ fun CreatePostDialog(
     CreatePostModal(
         currentUser = currentUser,
         onDismiss = onDismiss,
-        onSubmit = { content, mediaUrl, _, feeling, _, _, _, _ ->
+        onSubmit = { content, mediaUrl, _, feeling, _, _, _, _, _ ->
             onSubmit(content, mediaUrl, feeling)
         }
     )

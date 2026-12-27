@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,10 +52,13 @@ fun MusicCommentsSheet(
     onAddComment: (String) -> Unit,
     onToggleHide: (Long) -> Unit,
     onDeleteComment: (Long) -> Unit,
-    onProfileClick: (Long) -> Unit
+    onProfileClick: (Long) -> Unit,
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null
 ) {
     if (track == null) return
 
+    val effectiveIsGuest = isGuest || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val coroutineScope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
     var selectedCommentForActions by remember { mutableStateOf<SongComment?>(null) }
@@ -222,7 +226,7 @@ fun MusicCommentsSheet(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Be the first to start a discussion about this track!",
+                                    text = if (effectiveIsGuest) "Sign in to start a discussion about this track!" else "Be the first to start a discussion about this track!",
                                     color = AppColors.textSecondary,
                                     fontSize = 13.sp,
                                     fontFamily = InterFontFamily,
@@ -351,7 +355,12 @@ fun MusicCommentsSheet(
                                                 fontSize = 14.sp,
                                                 fontFamily = InterFontFamily,
                                                 fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.clickable { }
+                                                modifier = Modifier.clickable {
+                                                    if (effectiveIsGuest) {
+                                                        onClose()
+                                                        onRequestAuth?.invoke()
+                                                    }
+                                                }
                                             )
                                             Text(
                                                 text = "Reply",
@@ -360,9 +369,14 @@ fun MusicCommentsSheet(
                                                 fontFamily = InterFontFamily,
                                                 fontWeight = FontWeight.Medium,
                                                 modifier = Modifier.clickable {
-                                                    runWithCommentActionLoader {
-                                                        inputText = "@${comment.userName} "
-                                                        runCatching { commentInputFocusRequester.requestFocus() }
+                                                    if (effectiveIsGuest) {
+                                                        onClose()
+                                                        onRequestAuth?.invoke()
+                                                    } else {
+                                                        runWithCommentActionLoader {
+                                                            inputText = "@${comment.userName} "
+                                                            runCatching { commentInputFocusRequester.requestFocus() }
+                                                        }
                                                     }
                                                 }
                                             )
@@ -382,6 +396,66 @@ fun MusicCommentsSheet(
                         }
                     }
 
+                    if (effectiveIsGuest) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AppColors.bgSurface,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Lock,
+                                        contentDescription = null,
+                                        tint = AppColors.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Log in to join the discussion",
+                                        fontSize = 14.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AppColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(10.dp))
+
+                                Button(
+                                    onClick = {
+                                        onClose()
+                                        onRequestAuth?.invoke()
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AppColors.primaryBlue,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                    modifier = Modifier.height(38.dp)
+                                ) {
+                                    Text(
+                                        text = "Log in",
+                                        fontSize = 14.sp,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    } else {
                     // @Mention autocomplete above Music comment input bar
                     var musicSelection by remember { mutableStateOf(androidx.compose.ui.text.TextRange(inputText.length)) }
                     val musicFieldVal = remember(inputText, musicSelection) {
@@ -478,6 +552,7 @@ fun MusicCommentsSheet(
                             }
                         }
                     }
+                    }
                 }
             }
 
@@ -487,20 +562,20 @@ fun MusicCommentsSheet(
 
     // Comment Options Modal Dialog using CommentActionModal
     selectedCommentForActions?.let { c ->
-        val isAuthor = c.userId == currentUser.id
+        val isAuthor = !effectiveIsGuest && c.userId == currentUser.id
         CommentActionModal(
             isOpen = true,
             onClose = { selectedCommentForActions = null },
             songComment = c,
-            canHide = true,
-            canDelete = isAuthor || currentUser.role in listOf("admin", "moderator"),
-            onToggleHide = { commentId ->
+            canHide = !effectiveIsGuest,
+            canDelete = isAuthor || (!effectiveIsGuest && currentUser.role in listOf("admin", "moderator")),
+            onToggleHide = if (effectiveIsGuest) null else { commentId ->
                 onToggleHide(commentId)
             },
-            onDelete = { commentId ->
+            onDelete = if (effectiveIsGuest) null else { commentId ->
                 onDeleteComment(commentId)
             },
-            onReply = { comment ->
+            onReply = if (effectiveIsGuest) null else { comment ->
                 inputText = "@${comment.userName} "
                 runCatching { commentInputFocusRequester.requestFocus() }
             }

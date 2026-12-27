@@ -922,9 +922,7 @@ fun InstagramVideoCard(
                 likesCount = localReactionCount,
                 reactions = activePost.reactions,
                 onOpenReactions = {
-                    if (isGuest) {
-                        onRequestAuth?.invoke()
-                    } else if (onOpenReactions != null) {
+                    if (onOpenReactions != null) {
                         onOpenReactions(activePost)
                     } else {
                         showReactionsSheet = true
@@ -953,9 +951,7 @@ fun InstagramVideoCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clickable {
-                        if (isGuest) {
-                            onRequestAuth?.invoke()
-                        } else if (onOpenComments != null) onOpenComments(activePost)
+                        if (onOpenComments != null) onOpenComments(activePost)
                         else showDiscussModal = true
                     }
                 )
@@ -1105,10 +1101,6 @@ fun InstagramVideoCard(
                 DiscussButton(
                     commentCount = localCommentCount,
                     onClick = {
-                        if (isGuest) {
-                            onRequestAuth?.invoke()
-                            return@DiscussButton
-                        }
                         if (onOpenComments != null) onOpenComments(activePost)
                         else showDiscussModal = true
                     },
@@ -1296,9 +1288,7 @@ fun InstagramVideoCard(
                     color = AppColors.textSecondary,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.scrollSafeClickable(showIndication = false) {
-                        if (isGuest) {
-                            onRequestAuth?.invoke()
-                        } else if (onOpenComments != null) onOpenComments(activePost)
+                        if (onOpenComments != null) onOpenComments(activePost)
                         else showDiscussModal = true
                     }
                 )
@@ -1361,22 +1351,31 @@ fun InstagramVideoCard(
             post = activePost,
             comments = commentsList,
             currentUser = currentUser,
+            isGuest = isGuest,
+            onRequestAuth = onRequestAuth,
             onClose = { showDiscussModal = false },
             onAddComment = { text ->
-                val newComment = Comment(
-                    id = System.currentTimeMillis(),
-                    author = currentUser ?: User(1L, "You", "you", ""),
-                    text = text,
-                    timestamp = "Just now",
-                    likesCount = 0
-                )
-                commentsList = listOf(newComment) + commentsList
-                localCommentCount++
-                onCommentAdded?.invoke()
+                if (isGuest || currentUser == null || currentUser.id <= 0L) {
+                    showDiscussModal = false
+                    onRequestAuth?.invoke()
+                } else {
+                    val newComment = Comment(
+                        id = System.currentTimeMillis(),
+                        author = currentUser,
+                        text = text,
+                        timestamp = "Just now",
+                        likesCount = 0
+                    )
+                    commentsList = listOf(newComment) + commentsList
+                    localCommentCount++
+                    onCommentAdded?.invoke()
+                }
             },
             onDeleteComment = { commentId ->
-                commentsList = commentsList.filter { it.id != commentId }
-                localCommentCount = maxOf(0, localCommentCount - 1)
+                if (!isGuest && currentUser != null && currentUser.id > 0L) {
+                    commentsList = commentsList.filter { it.id != commentId }
+                    localCommentCount = maxOf(0, localCommentCount - 1)
+                }
             }
         )
     }
@@ -1475,10 +1474,13 @@ fun VideoDiscussionModal(
     post: Post,
     comments: List<Comment>,
     currentUser: User?,
+    isGuest: Boolean = false,
+    onRequestAuth: (() -> Unit)? = null,
     onClose: () -> Unit,
     onAddComment: (String) -> Unit,
     onDeleteComment: (Long) -> Unit
 ) {
+    val effectiveIsGuest = isGuest || currentUser == null || currentUser.id <= 0L || currentUser.role.equals("guest", ignoreCase = true)
     val coroutineScope = rememberCoroutineScope()
     var commentText by remember { mutableStateOf("") }
     var replyingToUser by remember { mutableStateOf<String?>(null) }
@@ -1745,8 +1747,13 @@ fun VideoDiscussionModal(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 modifier = Modifier.clickable {
-                                                    commentLiked = !commentLiked
-                                                    if (commentLiked) commentLikesCount++ else commentLikesCount = maxOf(0, commentLikesCount - 1)
+                                                    if (effectiveIsGuest) {
+                                                        onClose()
+                                                        onRequestAuth?.invoke()
+                                                    } else {
+                                                        commentLiked = !commentLiked
+                                                        if (commentLiked) commentLikesCount++ else commentLikesCount = maxOf(0, commentLikesCount - 1)
+                                                    }
                                                 }
                                             ) {
                                                 Icon(
@@ -1771,10 +1778,15 @@ fun VideoDiscussionModal(
                                                 fontSize = 14.sp,
                                                 color = AppColors.textSecondary,
                                                 modifier = Modifier.clickable {
-                                                    runWithCommentActionLoader {
-                                                        replyingToUser = comment.author.name
-                                                        commentText = "@${comment.author.name} "
-                                                        runCatching { commentInputFocusRequester.requestFocus() }
+                                                    if (effectiveIsGuest) {
+                                                        onClose()
+                                                        onRequestAuth?.invoke()
+                                                    } else {
+                                                        runWithCommentActionLoader {
+                                                            replyingToUser = comment.author.name
+                                                            commentText = "@${comment.author.name} "
+                                                            runCatching { commentInputFocusRequester.requestFocus() }
+                                                        }
                                                     }
                                                 }
                                             )
@@ -1787,6 +1799,61 @@ fun VideoDiscussionModal(
 
                     HorizontalDivider(color = AppColors.border)
 
+                    if (effectiveIsGuest) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AppColors.bgCard)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = AppColors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Log in to join the discussion",
+                                    fontSize = 14.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppColors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Button(
+                                onClick = {
+                                    onClose()
+                                    onRequestAuth?.invoke()
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AppColors.primaryBlue,
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                modifier = Modifier.height(38.dp)
+                            ) {
+                                Text(
+                                    text = "Log in",
+                                    fontSize = 14.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    } else {
                     // Quick Emoji Bar
                     Row(
                         modifier = Modifier
@@ -1924,6 +1991,7 @@ fun VideoDiscussionModal(
                             )
                         }
                     }
+                    }
                 }
             }
 
@@ -1936,8 +2004,8 @@ fun VideoDiscussionModal(
                 onClose = { selectedCommentForActions = null },
                 comment = c,
                 currentUserId = currentUser?.id ?: 0L,
-                isAdmin = currentUser?.role in listOf("admin", "moderator") || currentUser?.id == 1L,
-                onToggleHide = { commentId ->
+                isAdmin = !effectiveIsGuest && (currentUser?.role in listOf("admin", "moderator") || currentUser?.id == 1L),
+                onToggleHide = if (effectiveIsGuest) null else { commentId ->
                     hiddenCommentIds = if (hiddenCommentIds.contains(commentId)) {
                         hiddenCommentIds - commentId
                     } else {
@@ -1945,11 +2013,11 @@ fun VideoDiscussionModal(
                     }
                     selectedCommentForActions = null
                 },
-                onDelete = { commentId ->
+                onDelete = if (effectiveIsGuest) null else { commentId ->
                     onDeleteComment(commentId)
                     selectedCommentForActions = null
                 },
-                onReply = { comment ->
+                onReply = if (effectiveIsGuest) null else { comment ->
                     replyingToUser = comment.author.name
                     commentText = "@${comment.author.name} "
                     runCatching { commentInputFocusRequester.requestFocus() }

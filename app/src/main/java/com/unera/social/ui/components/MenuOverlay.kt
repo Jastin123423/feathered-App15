@@ -400,14 +400,16 @@ fun MenuOverlay(
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                            if (!isGuest && currentUser.id > 0L) {
+                                Spacer(modifier = Modifier.height(6.dp))
 
-                            MenuLogoutButton(
-                                onClick = {
-                                    onLogout()
-                                    onClose()
-                                }
-                            )
+                                MenuLogoutButton(
+                                    onClick = {
+                                        onLogout()
+                                        onClose()
+                                    }
+                                )
+                            }
                         }
                     }
                 }

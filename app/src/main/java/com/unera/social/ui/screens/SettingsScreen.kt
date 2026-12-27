@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -29,6 +30,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unera.social.model.User
+import com.unera.social.notifications.OfflineLocalNotificationManager
+import com.unera.social.notifications.OfflineLocalNotificationType
+import com.unera.social.notifications.OfflineNotificationPrefs
 import com.unera.social.ui.components.FeatheredAvatar
 import com.unera.social.ui.components.FeatheredIcons
 import com.unera.social.ui.theme.AppColors
@@ -195,6 +199,7 @@ private val OTHER_SECTIONS = listOf(
 @Composable
 fun SettingsScreen(
     currentUser: User?,
+    isGuest: Boolean = false,
     isLightMode: Boolean = AppColors.isLight,
     onToggleLightMode: (Boolean) -> Unit = {},
     onClose: () -> Unit,
@@ -628,35 +633,37 @@ fun SettingsScreen(
                         .padding(horizontal = 16.dp, vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Button(
-                        onClick = onLogout,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.dangerBg,
-                            contentColor = colors.dangerText
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("settings_logout_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Log Out",
-                            tint = colors.dangerText,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Log Out",
-                            fontSize = 15.sp,
-                            fontFamily = InterFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.dangerText
-                        )
-                    }
+                    if (!isGuest && currentUser.id > 0L) {
+                        Button(
+                            onClick = onLogout,
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.dangerBg,
+                                contentColor = colors.dangerText
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_logout_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Log Out",
+                                tint = colors.dangerText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Log Out",
+                                fontSize = 15.sp,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.dangerText
+                            )
+                        }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
+                    }
                     Text(
                         text = "Feathered © 2025",
                         fontSize = 13.sp,
@@ -865,11 +872,12 @@ private fun FlatToggleRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    subtitleColor: Color = WebTextSecondary
+    subtitleColor: Color = WebTextSecondary,
+    modifier: Modifier = Modifier
 ) {
     val colors = AppColors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(colors.bgCard)
             .clickable { onCheckedChange(!checked) }
@@ -2261,10 +2269,56 @@ fun NotificationPreferencesModalDialog(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var pushNotifs by remember { mutableStateOf(true) }
     var likesNotifs by remember { mutableStateOf(true) }
     var commentsNotifs by remember { mutableStateOf(true) }
     var messagesNotifs by remember { mutableStateOf(true) }
+
+    // Offline local notification preferences (stored purely in local SharedPreferences)
+    var offlineMasterEnabled by remember {
+        mutableStateOf(OfflineNotificationPrefs.isMasterEnabled(context))
+    }
+    var welcomeEnabled by remember {
+        mutableStateOf(
+            OfflineNotificationPrefs.isTypeIndividuallyEnabled(
+                context,
+                OfflineLocalNotificationType.WELCOME
+            )
+        )
+    }
+    var newPostsReminderEnabled by remember {
+        mutableStateOf(
+            OfflineNotificationPrefs.isTypeIndividuallyEnabled(
+                context,
+                OfflineLocalNotificationType.NEW_POSTS
+            )
+        )
+    }
+    var notificationsReminderEnabled by remember {
+        mutableStateOf(
+            OfflineNotificationPrefs.isTypeIndividuallyEnabled(
+                context,
+                OfflineLocalNotificationType.NOTIFICATIONS
+            )
+        )
+    }
+    var messagesReminderEnabled by remember {
+        mutableStateOf(
+            OfflineNotificationPrefs.isTypeIndividuallyEnabled(
+                context,
+                OfflineLocalNotificationType.MESSAGES
+            )
+        )
+    }
+    var friendDiscoveryReminderEnabled by remember {
+        mutableStateOf(
+            OfflineNotificationPrefs.isTypeIndividuallyEnabled(
+                context,
+                OfflineLocalNotificationType.FRIEND_DISCOVERY
+            )
+        )
+    }
 
     SettingsFlatSubPageScaffold(
         title = "Notification Preferences",
@@ -2345,6 +2399,132 @@ fun NotificationPreferencesModalDialog(
                 onCheckedChange = { messagesNotifs = it }
             )
             HorizontalDivider(color = WebBorderDark.copy(alpha = 0.6f), thickness = 1.dp)
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            SettingsSectionHeader(
+                title = "Offline Local Reminders",
+                subtitle = "On-device reminders that work even without internet"
+            )
+
+            HorizontalDivider(color = WebBorderDark.copy(alpha = 0.6f), thickness = 1.dp)
+
+            FlatToggleRow(
+                title = "Offline Reminders",
+                subtitle = "Enable daily welcome and local check-in reminders",
+                checked = offlineMasterEnabled,
+                onCheckedChange = { enabled ->
+                    offlineMasterEnabled = enabled
+                    OfflineLocalNotificationManager.setMasterEnabled(context, enabled)
+                },
+                modifier = Modifier.testTag("offline_reminders_master_toggle")
+            )
+
+            if (offlineMasterEnabled) {
+                HorizontalDivider(
+                    color = WebBorderDark.copy(alpha = 0.6f),
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+
+                FlatToggleRow(
+                    title = "Daily Welcome",
+                    subtitle = "Welcome greeting once per day when opening FEATHERED",
+                    checked = welcomeEnabled,
+                    onCheckedChange = { enabled ->
+                        welcomeEnabled = enabled
+                        OfflineLocalNotificationManager.setReminderTypeEnabled(
+                            context,
+                            OfflineLocalNotificationType.WELCOME,
+                            enabled
+                        )
+                    },
+                    modifier = Modifier.testTag("offline_reminder_welcome_toggle")
+                )
+                HorizontalDivider(
+                    color = WebBorderDark.copy(alpha = 0.6f),
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+
+                FlatToggleRow(
+                    title = "New Posts Reminder",
+                    subtitle = "Periodic reminder to discover what's happening",
+                    checked = newPostsReminderEnabled,
+                    onCheckedChange = { enabled ->
+                        newPostsReminderEnabled = enabled
+                        OfflineLocalNotificationManager.setReminderTypeEnabled(
+                            context,
+                            OfflineLocalNotificationType.NEW_POSTS,
+                            enabled
+                        )
+                    },
+                    modifier = Modifier.testTag("offline_reminder_new_posts_toggle")
+                )
+                HorizontalDivider(
+                    color = WebBorderDark.copy(alpha = 0.6f),
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+
+                FlatToggleRow(
+                    title = "Notifications Reminder",
+                    subtitle = "Periodic reminder to check your notifications",
+                    checked = notificationsReminderEnabled,
+                    onCheckedChange = { enabled ->
+                        notificationsReminderEnabled = enabled
+                        OfflineLocalNotificationManager.setReminderTypeEnabled(
+                            context,
+                            OfflineLocalNotificationType.NOTIFICATIONS,
+                            enabled
+                        )
+                    },
+                    modifier = Modifier.testTag("offline_reminder_notifications_toggle")
+                )
+                HorizontalDivider(
+                    color = WebBorderDark.copy(alpha = 0.6f),
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+
+                FlatToggleRow(
+                    title = "Message Reminder",
+                    subtitle = "Periodic reminder to catch up on replies",
+                    checked = messagesReminderEnabled,
+                    onCheckedChange = { enabled ->
+                        messagesReminderEnabled = enabled
+                        OfflineLocalNotificationManager.setReminderTypeEnabled(
+                            context,
+                            OfflineLocalNotificationType.MESSAGES,
+                            enabled
+                        )
+                    },
+                    modifier = Modifier.testTag("offline_reminder_messages_toggle")
+                )
+                HorizontalDivider(
+                    color = WebBorderDark.copy(alpha = 0.6f),
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+
+                FlatToggleRow(
+                    title = "Friend Discovery Reminder",
+                    subtitle = "Daily reminder to connect with new people",
+                    checked = friendDiscoveryReminderEnabled,
+                    onCheckedChange = { enabled ->
+                        friendDiscoveryReminderEnabled = enabled
+                        OfflineLocalNotificationManager.setReminderTypeEnabled(
+                            context,
+                            OfflineLocalNotificationType.FRIEND_DISCOVERY,
+                            enabled
+                        )
+                    },
+                    modifier = Modifier.testTag("offline_reminder_friend_discovery_toggle")
+                )
+            }
+
+            HorizontalDivider(color = WebBorderDark.copy(alpha = 0.6f), thickness = 1.dp)
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
