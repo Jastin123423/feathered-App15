@@ -45,14 +45,14 @@ data class MarketplaceContext(
      * Number overload to match Javascript number type (Int, Long, etc.)
      */
     fun onViewProduct(productId: Number) {
-        onViewProduct(productId.toLong())
+        this.onViewProduct.invoke(productId.toLong())
     }
 
     /**
      * Number overload to match Javascript number type (Int, Long, etc.)
      */
     fun getProductData(productId: Number): MarketplaceProductData? {
-        return getProductData(productId.toLong())
+        return this.getProductData.invoke(productId.toLong())
     }
 }
 
@@ -87,6 +87,7 @@ fun ProvideMarketplaceContext(
             onViewProduct = onViewProduct,
             getProductData = { productId ->
                 val product = products.find { it.id == productId }
+                    ?: com.unera.social.data.SmartNavigationCache.getProduct(productId)?.data
                 if (product != null) {
                     MarketplaceProductData(
                         price = product.price,

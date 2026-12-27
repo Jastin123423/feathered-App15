@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,8 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -70,9 +75,11 @@ fun NotificationsScreen(
     BackHandler { onBack() }
 
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var searchQuery by remember { mutableStateOf("") }
     var isSearchVisible by remember { mutableStateOf(false) }
-    var visibleNotificationsCount by remember { mutableIntStateOf(INITIAL_NOTIFICATIONS_COUNT) }
+    var visibleNotificationsCount by remember(searchQuery) { mutableIntStateOf(INITIAL_NOTIFICATIONS_COUNT) }
+    var lastLoadMoreTriggerAtMs by remember { mutableLongStateOf(0L) }
     var activeDropdownId by remember { mutableStateOf<String?>(null) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var isToastError by remember { mutableStateOf(false) }
@@ -112,7 +119,7 @@ fun NotificationsScreen(
         filteredNotifications.sortedByDescending { it.timestamp }
     }
 
-    // Limit visible notifications to 10 initially, +5 on each "See More" click
+    // Limit visible notifications to 10 initially, then expand automatically via infinite scroll
     val visibleNotifications = remember(sortedNotifications, visibleNotificationsCount) {
         sortedNotifications.take(visibleNotificationsCount)
     }
@@ -148,6 +155,65 @@ fun NotificationsScreen(
     val canShowMore = visibleNotificationsCount < sortedNotifications.size ||
         (hasMore && onLoadMore != null && searchQuery.isBlank())
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
+
+    val currentSortedSize by rememberUpdatedState(sortedNotifications.size)
+    val currentCanShowMore by rememberUpdatedState(canShowMore)
+    val currentHasMore by rememberUpdatedState(hasMore)
+    val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
+    val currentSearchQuery by rememberUpdatedState(searchQuery)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+
+    val triggerInfiniteScrollLoad: () -> Unit = remember {
+        {
+            if (currentCanShowMore && !currentIsLoadingMore) {
+                if (visibleNotificationsCount < currentSortedSize) {
+                    visibleNotificationsCount = (visibleNotificationsCount + LOAD_MORE_NOTIFICATIONS_COUNT)
+                        .coerceAtMost(currentSortedSize)
+                }
+                val nearEndOfLoaded = visibleNotificationsCount >= (currentSortedSize - 2).coerceAtLeast(0)
+                if (nearEndOfLoaded && currentHasMore && currentSearchQuery.isBlank() && currentOnLoadMore != null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastLoadMoreTriggerAtMs >= 500L) {
+                        lastLoadMoreTriggerAtMs = now
+                        visibleNotificationsCount = maxOf(
+                            visibleNotificationsCount,
+                            currentSortedSize + LOAD_MORE_NOTIFICATIONS_COUNT
+                        )
+                        currentOnLoadMore?.invoke()
+                    }
+                }
+            }
+        }
+    }
+
+    // Automatic infinite scroll when user approaches the end of the notifications list
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            if (totalItems > 0 && lastVisible >= (totalItems - 3).coerceAtLeast(0)) {
+                triggerInfiniteScrollLoad()
+            }
+        }
+    }
+
+    // Also handle downward scroll pull at the bottom when items fit inside tall viewports
+    val bottomPullNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < -12f) {
+                    triggerInfiniteScrollLoad()
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -421,8 +487,10 @@ fun NotificationsScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nestedScroll(bottomPullNestedScroll)
                         .testTag("notifications_list"),
                     contentPadding = PaddingValues(bottom = 32.dp)
                 ) {
@@ -600,55 +668,24 @@ fun NotificationsScreen(
                         }
                     }
 
-                    // Pagination Button ("See More" requests 5 more from database)
+                    // Infinite scroll loading indicator footer (replaces manual "See More" button)
                     if (canShowMore) {
-                        item(key = "pagination_btn") {
+                        item(key = "notifications_loading_footer") {
+                            LaunchedEffect(visibleNotifications.size, sortedNotifications.size, hasMore, isLoadingMore) {
+                                triggerInfiniteScrollLoad()
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .padding(vertical = 18.dp)
+                                    .testTag("notifications_infinite_scroll_loader"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Button(
-                                    onClick = {
-                                        if (!isLoadingMore) {
-                                            visibleNotificationsCount += LOAD_MORE_NOTIFICATIONS_COUNT
-                                            onLoadMore?.invoke()
-                                        }
-                                    },
-                                    enabled = !isLoadingMore,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = AppColors.bgCard,
-                                        contentColor = AppColors.textPrimary
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .border(1.dp, AppColors.borderStrong, RoundedCornerShape(12.dp))
-                                        .testTag("notifications_load_more_btn")
-                                ) {
-                                    if (isLoadingMore) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            color = AppColors.primaryBlue,
-                                            strokeWidth = 2.dp
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Loading more...",
-                                            fontSize = 15.sp,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "See More",
-                                            fontSize = 15.sp,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    color = AppColors.primaryBlue,
+                                    strokeWidth = 2.5.dp
+                                )
                             }
                         }
                     }

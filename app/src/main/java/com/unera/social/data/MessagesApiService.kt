@@ -295,12 +295,24 @@ object MessagesApiService {
             )
 
             val root = JSONObject(responseText)
-            val msgObj = root.optJSONObject("message") ?: root
+            val msgObj = root.optJSONObject("message")
+                ?: root.optJSONObject("data")?.let { d -> d.optJSONObject("message") ?: d }
+                ?: root
             val parsed = MessagesCache.parseMessage(msgObj, senderId)
-            if (parsed != null && attachments.isNotEmpty() && parsed.attachments.isEmpty()) {
-                parsed.copy(attachments = attachments)
+            if (parsed != null) {
+                val resolvedId = if (parsed.rawId > 0L) parsed.id else "sent_${System.currentTimeMillis()}"
+                val resolvedText = if (parsed.text.isBlank() && !textContent.isNullOrBlank()) textContent else parsed.text
+                val resolvedAttachments = if (attachments.isNotEmpty() && parsed.attachments.isEmpty()) attachments else parsed.attachments
+                parsed.copy(
+                    id = resolvedId,
+                    senderId = if (parsed.senderId > 0L) parsed.senderId else senderId,
+                    recipientId = if (parsed.recipientId > 0L) parsed.recipientId else recipientId,
+                    text = resolvedText,
+                    isMine = true,
+                    attachments = resolvedAttachments
+                )
             } else {
-                parsed
+                null
             }
         } catch (e: Exception) {
             e.printStackTrace()

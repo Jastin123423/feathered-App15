@@ -219,8 +219,37 @@ object BackgroundImageLoader {
         }
     }
 
+    /**
+     * Deterministic permanent disk-cache key.
+     * - When `thumbnailUrl != url`, thumbnail and full background have distinct keys so
+     *   viewing a thumbnail downloads 0 KB of the full background until clicked.
+     * - When `thumbnailUrl == url`, both share the same raw-bytes disk cache entry so
+     *   clicking never re-downloads the same file over the network (0 KB).
+     */
+    fun diskCacheKeyFor(background: RemotePostBackground, resolvedUrl: String): String {
+        return "ai_bg_disk_${background.id}_${resolvedUrl.hashCode()}"
+    }
+
+    /**
+     * Distinct in-memory cache key per size tier (thumbnail vs full canvas) so scaled
+     * thumbnail bitmaps never degrade full-resolution canvas rendering.
+     */
+    fun memoryCacheKeyFor(
+        background: RemotePostBackground,
+        resolvedUrl: String,
+        isThumbnail: Boolean
+    ): String {
+        val tier = if (isThumbnail) "thumb" else "full"
+        return "ai_bg_mem_${tier}_${background.id}_${resolvedUrl.hashCode()}"
+    }
+
     private fun buildLoader(appContext: Context): ImageLoader {
         val lowEnd = isLowEndDevice(appContext)
+        // Store in persistent filesDir (NEVER volatile cacheDir) so once downloaded,
+        // thumbnails and full AI backgrounds remain cached permanently forever (0 KB re-download).
+        val permanentDir = File(appContext.filesDir, "feathered_ai_bg_permanent_cache").apply {
+            if (!exists()) mkdirs()
+        }
         return ImageLoader.Builder(appContext)
             .components {
                 if (Build.VERSION.SDK_INT >= 28) {
@@ -236,33 +265,55 @@ object BackgroundImageLoader {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(appContext.cacheDir, "feathered_bg_cache"))
-                    .maxSizeBytes(if (lowEnd) 30L * 1024 * 1024 else 64L * 1024 * 1024)
+                    .directory(permanentDir)
+                    .maxSizeBytes(if (lowEnd) 128L * 1024L * 1024L else 256L * 1024L * 1024L)
                     .build()
             }
             .respectCacheHeaders(false)
-            .crossfade(180)
+            .crossfade(160)
             .build()
     }
 }
+
+/**
+ * Display slot for infinite 5-by-5 rotating AI Backgrounds lists.
+ * Unique [slotKey] prevents LazyRow key collisions when looping infinitely.
+ */
+data class AiBgDisplaySlot(
+    val slotKey: String,
+    val background: RemotePostBackground
+)
 
 object BackgroundsApiService {
     private const val BASE_URL = "https://featheredsocial.site"
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     private const val PREFS_NAME = "feathered_backgrounds_cache"
     private const val KEY_CACHE_JSON = "animated_backgrounds_json"
+    private const val KEY_ROTATION_STEP = "ai_bg_rotation_step"
+    private const val KEY_SEEN_IDS = "ai_bg_seen_ids"
+    private const val MAX_SEEN_IDS_HISTORY = 400
+
+    const val AI_BG_BATCH_SIZE = 5
 
     private val fetchMutex = Mutex()
+    private val batchMutex = Mutex()
     @Volatile
     private var cacheInitialized = false
     @Volatile
     private var hasFetchedFromNetwork = false
+    @Volatile
+    private var nextServerPage = 1
+    @Volatile
+    private var hasMoreServerPages = true
 
     private val _backgrounds = MutableStateFlow<List<RemotePostBackground>>(emptyList())
     val backgrounds: StateFlow<List<RemotePostBackground>> = _backgrounds.asStateFlow()
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _isLoadingMoreBatch = MutableStateFlow(false)
+    val isLoadingMoreBatch: StateFlow<Boolean> = _isLoadingMoreBatch.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
@@ -336,6 +387,226 @@ object BackgroundsApiService {
             }
             _backgrounds.value
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5-by-5 Infinite Rotating Pagination & Seen-Item Tracking
+    // -------------------------------------------------------------------------
+
+    /**
+     * Advances and persists the rotation step by [AI_BG_BATCH_SIZE] (5) so each new session
+     * or user rotation surfaces fresh AI Backgrounds first.
+     */
+    fun advanceRotationStep(context: Context): Int {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val next = (prefs.getInt(KEY_ROTATION_STEP, -AI_BG_BATCH_SIZE) + AI_BG_BATCH_SIZE)
+                .coerceAtLeast(0) % 100_000
+            prefs.edit().putInt(KEY_ROTATION_STEP, next).apply()
+            next
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Reads previously seen AI background thumbnail IDs from persistent SharedPreferences.
+     */
+    fun getSeenThumbnailIds(context: Context): Set<String> {
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_SEEN_IDS, null).orEmpty()
+            if (raw.isBlank()) emptySet()
+            else raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    /**
+     * Marks a thumbnail ID as seen ONLY after it actually renders on screen.
+     * Unseen thumbnails are never recorded here.
+     */
+    fun markThumbnailSeen(context: Context, id: String) {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_SEEN_IDS, null)
+                .orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            existing.remove(cleanId)
+            existing.add(cleanId)
+            val trimmed = if (existing.size > MAX_SEEN_IDS_HISTORY) {
+                existing.takeLast(MAX_SEEN_IDS_HISTORY)
+            } else {
+                existing
+            }
+            prefs.edit().putString(KEY_SEEN_IDS, trimmed.joinToString(",")).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Pure deterministic rotation:
+     * 1. Fresh/unseen backgrounds always come FIRST (rotated by [rotationStep]).
+     * 2. Previously seen backgrounds follow (rotated by [rotationStep]) so the user
+     *    always sees new backgrounds first and fresh variety even after viewing the full catalog.
+     */
+    fun buildRotatedOrder(
+        items: List<RemotePostBackground>,
+        seenIds: Set<String>,
+        rotationStep: Int
+    ): List<RemotePostBackground> {
+        if (items.size <= 1) return items
+        val fresh = items.filter { it.id !in seenIds }
+        val seen = items.filter { it.id in seenIds }
+        val rotatedFresh = rotateList(fresh, rotationStep)
+        val rotatedSeen = rotateList(seen, rotationStep)
+        return rotatedFresh + rotatedSeen
+    }
+
+    private fun rotateList(
+        list: List<RemotePostBackground>,
+        step: Int
+    ): List<RemotePostBackground> {
+        if (list.size <= 1) return list
+        val shift = ((step % list.size) + list.size) % list.size
+        if (shift == 0) return list
+        return list.drop(shift) + list.take(shift)
+    }
+
+    /**
+     * Slices the next batch of [batchSize] (5) AI Backgrounds starting at [startIndex],
+     * wrapping smoothly in an infinite rotated ring once the user scrolls past the catalog end.
+     */
+    fun sliceInfiniteBatch(
+        rotatedPool: List<RemotePostBackground>,
+        startIndex: Int,
+        batchSize: Int = AI_BG_BATCH_SIZE
+    ): List<AiBgDisplaySlot> {
+        if (rotatedPool.isEmpty() || batchSize <= 0) return emptyList()
+        val safeStart = startIndex.coerceAtLeast(0)
+        val size = rotatedPool.size
+        return List(batchSize) { offset ->
+            val absolutePos = safeStart + offset
+            val cycle = absolutePos / size
+            // Shift each subsequent full cycle slightly so infinite wraps feel fresh
+            val cycleShift = if (size > 1) (cycle * AI_BG_BATCH_SIZE) % size else 0
+            val idx = (absolutePos + cycleShift) % size
+            val bg = rotatedPool[idx]
+            AiBgDisplaySlot(
+                slotKey = "ai_${bg.id}_c${cycle}_p${absolutePos}",
+                background = bg
+            )
+        }
+    }
+
+    /**
+     * Ensures at least the initial batch of 5 AI Backgrounds is available without fetching
+     * the entire catalog up front. Uses persistent metadata cache first (0 KB network).
+     */
+    suspend fun ensureInitialFiveLoaded(
+        context: Context,
+        forceCheckServer: Boolean = false
+    ): List<RemotePostBackground> = withContext(Dispatchers.IO) {
+        initCache(context)
+        if (!forceCheckServer && _backgrounds.value.size >= AI_BG_BATCH_SIZE) {
+            return@withContext _backgrounds.value
+        }
+        batchMutex.withLock {
+            if (!forceCheckServer && _backgrounds.value.size >= AI_BG_BATCH_SIZE) {
+                return@withLock _backgrounds.value
+            }
+            _isLoading.value = true
+            _errorMessage.value = null
+            try {
+                if (forceCheckServer) {
+                    nextServerPage = 1
+                    hasMoreServerPages = true
+                }
+                val fetched = fetchSingleServerPage(page = 1, perPage = AI_BG_BATCH_SIZE)
+                if (fetched.isNotEmpty()) {
+                    mergeAndPersist(context.applicationContext, fetched)
+                    nextServerPage = 2
+                    hasMoreServerPages = fetched.size >= AI_BG_BATCH_SIZE
+                } else if (_backgrounds.value.isEmpty()) {
+                    _errorMessage.value = "No AI backgrounds available right now."
+                }
+            } catch (e: Exception) {
+                if (_backgrounds.value.isEmpty()) {
+                    _errorMessage.value = e.message ?: "Unable to load AI backgrounds."
+                }
+            } finally {
+                _isLoading.value = false
+            }
+            _backgrounds.value
+        }
+    }
+
+    /**
+     * Requests ONLY the next 5 AI Background metadata records from the server when the user
+     * scrolls past each group of 5. Returns newly discovered records merged into cache.
+     */
+    suspend fun fetchNextBatchOfFive(context: Context): List<RemotePostBackground> = withContext(Dispatchers.IO) {
+        initCache(context)
+        if (!hasMoreServerPages) return@withContext emptyList()
+        batchMutex.withLock {
+            if (!hasMoreServerPages) return@withLock emptyList()
+            _isLoadingMoreBatch.value = true
+            try {
+                val existingIds = _backgrounds.value.map { it.id }.toSet()
+                val pageToRequest = nextServerPage.coerceAtLeast(1)
+                val fetched = fetchSingleServerPage(page = pageToRequest, perPage = AI_BG_BATCH_SIZE)
+                if (fetched.isEmpty()) {
+                    hasMoreServerPages = false
+                    return@withLock emptyList()
+                }
+                val newlyAdded = fetched.filter { it.id !in existingIds }
+                mergeAndPersist(context.applicationContext, fetched)
+                if (fetched.size < AI_BG_BATCH_SIZE) {
+                    hasMoreServerPages = false
+                } else if (newlyAdded.isEmpty() && fetched.size > AI_BG_BATCH_SIZE) {
+                    // Backend ignored per_page and returned full catalog already
+                    hasMoreServerPages = false
+                } else {
+                    nextServerPage = pageToRequest + 1
+                    if (nextServerPage > 40) hasMoreServerPages = false
+                }
+                newlyAdded
+            } catch (_: Exception) {
+                emptyList()
+            } finally {
+                _isLoadingMoreBatch.value = false
+            }
+        }
+    }
+
+    private fun fetchSingleServerPage(page: Int, perPage: Int): List<RemotePostBackground> {
+        val ts = System.currentTimeMillis()
+        val primary = requestEndpoint("$BASE_URL/api/backgrounds/animated?page=$page&per_page=$perPage&_t=$ts")
+        if (primary.isNotEmpty()) return primary
+        if (page == 1) {
+            return requestEndpoint("$BASE_URL/api/backgrounds/animated?category=reality&per_page=$perPage&_t=$ts")
+        }
+        return emptyList()
+    }
+
+    private fun mergeAndPersist(appContext: Context, incoming: List<RemotePostBackground>) {
+        if (incoming.isEmpty()) return
+        val byId = LinkedHashMap<String, RemotePostBackground>()
+        for (item in _backgrounds.value) {
+            byId[item.id] = item
+        }
+        for (item in incoming) {
+            byId[item.id] = item
+        }
+        val merged = sortBackgrounds(byId.values.toList())
+        _backgrounds.value = merged
+        saveToCache(appContext, merged)
     }
 
     /**

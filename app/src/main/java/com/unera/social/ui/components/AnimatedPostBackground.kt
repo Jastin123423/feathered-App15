@@ -2601,7 +2601,7 @@ fun RemoteImageBackgroundLayer(
         }
     }
 
-    val primaryRequest = remember(primaryUrl, useThumbnailOnly, isLowEnd, context) {
+    val primaryRequest = remember(background.id, primaryUrl, useThumbnailOnly, isLowEnd, context) {
         val targetSize = when {
             useThumbnailOnly -> CoilSize(220, 220)
             isLowEnd -> CoilSize(720, 720)
@@ -2609,22 +2609,29 @@ fun RemoteImageBackgroundLayer(
         }
         ImageRequest.Builder(context)
             .data(primaryUrl)
+            .diskCacheKey(BackgroundImageLoader.diskCacheKeyFor(background, primaryUrl))
+            .memoryCacheKey(BackgroundImageLoader.memoryCacheKeyFor(background, primaryUrl, isThumbnail = useThumbnailOnly))
             .size(targetSize)
             .precision(Precision.INEXACT)
             .diskCachePolicy(CachePolicy.ENABLED)
             .memoryCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
             .crossfade(!useThumbnailOnly)
             .build()
     }
 
-    val posterRequest = remember(posterUrl, context) {
-        posterUrl?.let {
+    val posterRequest = remember(background.id, posterUrl, context) {
+        posterUrl?.let { url ->
             ImageRequest.Builder(context)
-                .data(it)
-                .size(CoilSize(480, 480))
+                .data(url)
+                // Reuses the exact permanent disk cache entry of the already-seen thumbnail (0 KB network!)
+                .diskCacheKey(BackgroundImageLoader.diskCacheKeyFor(background, url))
+                .memoryCacheKey(BackgroundImageLoader.memoryCacheKeyFor(background, url, isThumbnail = true))
+                .size(CoilSize(220, 220))
                 .precision(Precision.INEXACT)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .memoryCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
                 .build()
         }
     }

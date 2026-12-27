@@ -9,7 +9,7 @@ import androidx.compose.ui.text.style.TextAlign
 enum class AnimatedBgCategory(val label: String, val emoji: String) {
     EXISTING("Classic", "🎨"),
     REALISTIC("Realistic", "🌟"),
-    REALITY("Reality", "🖼️"),
+    REALITY("AI Backgrounds", "🖼️"),
     FLOWERS("Flowers", "🌸"),
     CHARACTERS_3D("3D Characters", "🧸"),
     ROMANTIC("Romantic", "❤️"),

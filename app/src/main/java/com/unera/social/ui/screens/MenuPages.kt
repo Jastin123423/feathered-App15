@@ -38,10 +38,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.unera.social.data.PostsApiService
+import com.unera.social.model.AdCampaign
 import com.unera.social.model.Event
 import com.unera.social.model.Post
 import com.unera.social.model.Product
 import com.unera.social.model.Song
+import com.unera.social.model.SponsoredFeedAd
 import com.unera.social.model.Story
 import com.unera.social.model.User
 import com.unera.social.ui.components.FeatheredAvatar
@@ -1183,11 +1185,21 @@ fun MemoriesPage(
 fun StoryFeedPage(
     currentUser: User,
     stories: List<Story>,
+    ads: List<SponsoredFeedAd> = emptyList(),
     onBack: (() -> Unit)? = null,
     onAddStoryClick: (() -> Unit)? = null,
     onStoryClick: ((Story) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    var storyFeedAds by remember(ads) { mutableStateOf(ads) }
+    LaunchedEffect(ads) {
+        if (ads.isEmpty()) {
+            val fetched = com.unera.social.data.AdsApiService.fetchFeedAds()
+            if (fetched.isNotEmpty()) storyFeedAds = fetched
+        } else {
+            storyFeedAds = ads
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1409,6 +1421,17 @@ fun StoryFeedPage(
                     }
             }
 
+            val mixedStoryFeedItems = remember(displayedStoryGroups, storyFeedAds) {
+                com.unera.social.ui.components.AdMixer.mixOrganicAndSponsored(
+                    organic = displayedStoryGroups,
+                    ads = storyFeedAds,
+                    minSpacing = 4,
+                    maxSpacing = 7,
+                    initialOffset = 2,
+                    adKeySelector = { it.id }
+                )
+            }
+
             LazyColumn(
                 state = storyFeedState,
                 contentPadding = PaddingValues(16.dp),
@@ -1416,10 +1439,62 @@ fun StoryFeedPage(
                 modifier = Modifier.fillMaxSize()
             ) {
                 itemsIndexed(
-                    items = displayedStoryGroups,
-                    key = { _, grp -> "sfeed_${grp.authorKey}" },
-                    contentType = { _, _ -> "story_feed_card" }
-                ) { index, group ->
+                    items = mixedStoryFeedItems,
+                    key = { idx, item ->
+                        when (item) {
+                            is com.unera.social.ui.components.AdMixer.MixedItem.Organic -> "sfeed_${item.item.authorKey}"
+                            is com.unera.social.ui.components.AdMixer.MixedItem.Sponsored -> "sfeed_ad_${item.ad.id}_${item.slotIndex}_$idx"
+                        }
+                    },
+                    contentType = { _, item ->
+                        when (item) {
+                            is com.unera.social.ui.components.AdMixer.MixedItem.Organic -> "story_feed_card"
+                            is com.unera.social.ui.components.AdMixer.MixedItem.Sponsored -> "story_feed_ad_card"
+                        }
+                    }
+                ) { _, mixedItem ->
+                    if (mixedItem is com.unera.social.ui.components.AdMixer.MixedItem.Sponsored) {
+                        val ad = mixedItem.ad
+                        val adCampaign = remember(ad) {
+                            AdCampaign(
+                                id = ad.id,
+                                advertiserId = ad.advertiserId ?: ad.brandId ?: 0L,
+                                name = ad.campaignName.ifBlank { ad.sponsorName.ifBlank { ad.title.ifBlank { "Sponsored" } } },
+                                type = if (ad.isVideo) "video" else "image",
+                                mediaUrl = ad.imageUrl ?: ad.videoUrl ?: ad.mediaUrls.firstOrNull(),
+                                mediaUrls = ad.mediaUrls,
+                                mediaTypes = ad.mediaTypes,
+                                description = ad.description,
+                                contactType = ad.contactType,
+                                cta = ad.ctaText.ifBlank { "Learn More" },
+                                link = ad.ctaUrl.ifBlank { null },
+                                phone = ad.phoneNumber,
+                                email = ad.emailAddress,
+                                location = ad.location.ifBlank { "Global" },
+                                impressions = ad.impressions,
+                                views = ad.views,
+                                clicks = ad.clicks,
+                                ctr = ad.ctr,
+                                postId = ad.postId
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = AppColors.bgCard,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, AppColors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            com.unera.social.ui.components.SponsoredPostCard(
+                                ad = adCampaign,
+                                currentUser = currentUser
+                            )
+                        }
+                        return@itemsIndexed
+                    }
+
+                    val organicItem = mixedItem as com.unera.social.ui.components.AdMixer.MixedItem.Organic
+                    val index = organicItem.organicIndex
+                    val group = organicItem.item
                     val story = group.coverStory
                     var commentText by remember { mutableStateOf("") }
                     var selectedEmoji by remember { mutableStateOf<String?>(null) }

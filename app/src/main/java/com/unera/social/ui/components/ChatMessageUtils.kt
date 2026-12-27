@@ -9,6 +9,25 @@ import com.unera.social.model.ChatMessage
 object ChatMessageUtils {
 
     private val CALL_EMOJI_REGEX = Regex("[📞🎥📹📵❌]+\\s*")
+    private val PRODUCT_TAG_REGEX = Regex("\\[product:(\\d+)\\]")
+
+    /**
+     * Extracts a MarketPoint product ID from a chat message containing `[product:<id>]`.
+     */
+    fun extractProductId(raw: String): Long? {
+        return PRODUCT_TAG_REGEX.find(raw)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+    }
+
+    /**
+     * Removes `[product:<id>]` tags from display/preview text cleanly.
+     */
+    fun stripProductTag(raw: String): String {
+        return PRODUCT_TAG_REGEX.replace(raw, "").replace(Regex("\\s{2,}"), " ").trim()
+    }
 
     /**
      * When User A calls User B and User B misses or declines the call,

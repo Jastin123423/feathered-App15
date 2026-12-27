@@ -27,18 +27,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import com.unera.social.data.StoryMusicEngine
 import com.unera.social.ui.components.DiscussButton
@@ -53,9 +60,11 @@ import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.components.TextPostBackgroundView
 import com.unera.social.ui.components.rememberReactionGifLoader
 import com.unera.social.ui.components.saveStoryMediaToPhone
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -573,17 +582,50 @@ fun StoryViewerDialog(
                                 }
                             }
 
-                            Text(
-                                text = PostsApiService.formatRelativeTime(story.timestamp),
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                color = Color.White.copy(alpha = 0.75f),
-                                fontSize = 12.sp
-                            )
+                            val displayMusicLabel = remember(story.musicTitle, resolvedMusicUrl) {
+                                story.musicTitle?.trim().takeUnless { it.isNullOrEmpty() }
+                                    ?: if (resolvedMusicUrl.isNotBlank()) "Original Audio" else ""
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = PostsApiService.formatRelativeTime(story.timestamp),
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = TextStyle(
+                                        shadow = Shadow(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            offset = Offset(0f, 1f),
+                                            blurRadius = 3f
+                                        )
+                                    )
+                                )
+                                if (displayMusicLabel.isNotBlank()) {
+                                    Text(
+                                        text = "•",
+                                        fontFamily = InterFontFamily,
+                                        color = Color.White.copy(alpha = 0.65f),
+                                        fontSize = 11.sp
+                                    )
+                                    StoryInlineMovingMusic(
+                                        title = displayMusicLabel,
+                                        isPlaying = !effectivePaused,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // Top-right controls: Mute toggle & unshaded 21dp Close (X) button
+                    // Top-right controls: Mute toggle & unshaded Close (X) button
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -591,9 +633,7 @@ fun StoryViewerDialog(
                         if (resolvedMusicUrl.isNotBlank() || !story.musicTitle.isNullOrBlank()) {
                             IconButton(
                                 onClick = { isMuted = !isMuted },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("story_mute_btn")
+                                modifier = Modifier.testTag("story_mute_btn")
                             ) {
                                 Icon(
                                     imageVector = if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
@@ -604,50 +644,16 @@ fun StoryViewerDialog(
                             }
                         }
 
-                        // Close (X) button with no background shade, matching Follow button 34dp height
+                        // Close (X) button with no background shade
                         IconButton(
                             onClick = onClose,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("close_story_btn")
+                            modifier = Modifier.testTag("close_story_btn")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "Close",
                                 tint = Color.White,
                                 modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
-                }
-
-                // 4. Floating Music Pill (if story has music)
-                if (!story.musicTitle.isNullOrEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Black.copy(alpha = 0.5f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 100.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = Color(0xFF38BDF8),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = story.musicTitle ?: "",
-                                fontFamily = InterFontFamily,
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -1450,4 +1456,140 @@ fun StoryViewersModal(
         }
     }
 }
+
+/**
+ * Borderless, card-free inline moving music ticker rendered beside the story timestamp.
+ * Continuously glides horizontally with soft edge fades and pauses cleanly when the story pauses.
+ */
+@Composable
+private fun StoryInlineMovingMusic(
+    title: String,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val textStyle = remember {
+        TextStyle(
+            fontFamily = InterFontFamily,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            shadow = Shadow(
+                color = Color.Black.copy(alpha = 0.72f),
+                offset = Offset(0f, 1f),
+                blurRadius = 4f
+            )
+        )
+    }
+    val density = LocalDensity.current
+    val gapPx = with(density) { 26.dp.toPx() }
+    var textWidthPx by remember(title) { mutableIntStateOf(0) }
+    var offsetPx by remember(title) { mutableFloatStateOf(0f) }
+
+    // Silky-smooth continuous marquee glide (reads offsetPx inside placement only -> zero recomposition per frame)
+    LaunchedEffect(title, textWidthPx, isPlaying) {
+        if (!isPlaying || textWidthPx <= 0) return@LaunchedEffect
+        val speedPxPerSec = with(density) { 34.dp.toPx() }
+        val cyclePx = textWidthPx.toFloat() + gapPx
+        var lastFrameNs = withFrameNanos { it }
+        while (true) {
+            val frameNs = withFrameNanos { it }
+            val dtSec = ((frameNs - lastFrameNs).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+            lastFrameNs = frameNs
+            offsetPx = (offsetPx + speedPxPerSec * dtSec) % cyclePx
+        }
+    }
+
+    val noteTransition = rememberInfiniteTransition(label = "story_music_note")
+    val noteScale by noteTransition.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "story_music_note_scale"
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier.testTag("story_inline_music_ticker")
+    ) {
+        Icon(
+            imageVector = Icons.Default.MusicNote,
+            contentDescription = "Story music",
+            tint = Color.White,
+            modifier = Modifier
+                .size(13.dp)
+                .graphicsLayer {
+                    val s = if (isPlaying) noteScale else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val edgeWidth = 8.dp.toPx().coerceAtMost(size.width * 0.22f)
+                    if (edgeWidth > 0f) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startX = 0f,
+                                endX = edgeWidth
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startX = size.width - edgeWidth,
+                                endX = size.width
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+                }
+                .clipToBounds()
+        ) {
+            Layout(
+                content = {
+                    Text(
+                        text = title,
+                        style = textStyle,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = title,
+                        style = textStyle,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            ) { measurables, constraints ->
+                val unconstrained = constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity)
+                val first = measurables[0].measure(unconstrained)
+                val second = measurables[1].measure(unconstrained)
+                if (textWidthPx != first.width) {
+                    textWidthPx = first.width
+                }
+                val viewportWidth = first.width
+                    .coerceAtMost(constraints.maxWidth)
+                    .coerceAtLeast(constraints.minWidth)
+                val height = first.height
+                val cycle = (first.width + gapPx.toInt()).coerceAtLeast(1)
+                layout(viewportWidth, height) {
+                    val shift = offsetPx.toInt() % cycle
+                    first.placeRelative(x = -shift, y = 0)
+                    second.placeRelative(x = cycle - shift, y = 0)
+                }
+            }
+        }
+    }
+}
+
 

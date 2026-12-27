@@ -33,13 +33,24 @@ data class EngagementItem(
 )
 
 data class GlobalAnalytics(
+    // Live Views Metrics
     val totalViews: Long = 0L,
     val previousPeriodViews: Long = 0L,
     val growthPercentage: Float = 0f,
-    val periodLabel: String = "Oct 12 - Nov 8",
+    val hasPreviousPeriodViewsComparison: Boolean = false,
+    val periodLabel: String = "",
     val dailyViews: List<DailyViewsPoint> = emptyList(),
+    val videoViews: Long = 0L,
+    val photoViews: Long = 0L,
+    val storyViews: Long = 0L,
+    val otherPostViews: Long = 0L,
+    val hasFormatBreakdown: Boolean = false,
 
-    // Engagement Metrics
+    // Live Earnings & Eligibility Metrics
+    val liveFollowersCount: Int = 0,
+    val estimatedEarningsUsd: Double = 0.0,
+
+    // Engagement Metrics (preserved as requested)
     val totalEngagements: Long = 33L,
     val previousPeriodEngagements: Long = 14L,
     val engagementGrowthPercentage: Float = 136f,
@@ -47,15 +58,23 @@ data class GlobalAnalytics(
     val mediaTypeBreakdown: List<EngagementItem> = emptyList(),
     val interactionTypeBreakdown: List<EngagementItem> = emptyList(),
     val followingTypeBreakdown: List<EngagementItem> = emptyList(),
+    val followersPercentage: Float = 37.0f,
+    val nonFollowersPercentage: Float = 63.0f,
 
-    // Audience Metrics
+    // Live Audience Metrics (strictly real API data, null/empty when unavailable)
     val topCountries: List<CountryAnalytics> = emptyList(),
     val genderBreakdown: List<GenderAnalytics> = emptyList(),
     val ageBreakdown: List<AgeDemographicAnalytics> = emptyList(),
-    val followersPercentage: Float = 37.0f,
-    val nonFollowersPercentage: Float = 63.0f,
+    val hasAudienceFollowerSplit: Boolean = false,
+    val audienceFollowersPercentage: Float? = null,
+    val audienceNonFollowersPercentage: Float? = null,
     val totalPostsTracked: Int = 0
-)
+) {
+    companion object {
+        const val ELIGIBILITY_REQUIRED_VIEWS = 2_000L
+        const val ELIGIBILITY_REQUIRED_FOLLOWERS = 1_000
+    }
+}
 
 enum class AnalyticsTab(val title: String) {
     VIEWS("Views"),

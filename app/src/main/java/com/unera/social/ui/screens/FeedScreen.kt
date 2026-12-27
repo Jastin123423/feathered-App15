@@ -475,47 +475,84 @@ fun FeedScreen(
         }
     }
 
-    // Merge real live ads from /api/ads/feeds every 5 posts only when real ads exist. Never fake ads.
+    // Deterministically mix live ads from /api/ads/feeds using AdMixer [4, 6, 5, 7, 5, 6, 4, 7] (initialOffset = 2).
+    // Never place two ads adjacent and never duplicate a post already returned inline as sponsored by /api/feeds.
     val feedPosts = remember(stablePosts, ads) {
-        val merged = if (ads.isEmpty()) {
+        val inlineSponsoredPostIds = stablePosts
+            .filter { it.isSponsored || it.postType == "ad" || it.postType == "sponsored" }
+            .map { it.id }
+            .toSet()
+        val eligibleAds = ads.filter { ad ->
+            ad.id > 0L && (ad.postId == null || ad.postId !in inlineSponsoredPostIds)
+        }
+        val merged = if (eligibleAds.isEmpty()) {
             stablePosts
         } else {
-            val result = mutableListOf<Post>()
-            var adIndex = 0
-            stablePosts.forEachIndexed { i, p ->
-                result.add(p)
-                if ((i + 1) % 5 == 0 && adIndex < ads.size) {
-                    val ad = ads[adIndex]
-                    val adPostId = ad.postId ?: if (ad.id > 0) ad.id else (-100000L - ad.id)
-                    val adPost = Post(
-                        id = adPostId,
-                        userId = ad.brandId ?: 0L,
-                        author = User(
-                            id = ad.brandId ?: 0L,
-                            name = ad.sponsorName.ifBlank { "Sponsored Partner" },
-                            username = ad.sponsorName.lowercase().replace(" ", ""),
-                            profileImageUrl = ad.sponsorAvatar.ifBlank { "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400" },
-                            isVerified = true
-                        ),
-                        content = ad.description.trim().let { if (it.equals("null", ignoreCase = true) || it.equals("undefined", ignoreCase = true)) "" else it },
-                        timestamp = "Ad",
-                        mediaUrl = ad.imageUrl ?: ad.videoUrl,
-                        mediaUrls = if (!ad.imageUrl.isNullOrBlank()) listOf(ad.imageUrl) else emptyList(),
-                        videoUrl = ad.videoUrl,
-                        isSponsored = true,
-                        postType = "ad",
-                        sponsoredHeadline = ad.headline.ifBlank { ad.title },
-                        sponsoredCtaText = ad.ctaText.ifBlank { "Learn More" },
-                        sponsoredCtaUrl = ad.ctaUrl,
-                        likesCount = 0,
-                        commentsCount = 0,
-                        sharesCount = 0
-                    )
-                    result.add(adPost)
-                    adIndex++
+            com.unera.social.ui.components.AdMixer.mixOrganicAndSponsored(
+                organic = stablePosts,
+                ads = eligibleAds,
+                minSpacing = 4,
+                maxSpacing = 7,
+                initialOffset = 2,
+                adKeySelector = { it.id }
+            ).map { mixed ->
+                when (mixed) {
+                    is com.unera.social.ui.components.AdMixer.MixedItem.Organic -> mixed.item
+                    is com.unera.social.ui.components.AdMixer.MixedItem.Sponsored -> {
+                        val ad = mixed.ad
+                        val adPostId = ad.postId ?: (-100000L - ad.id)
+                        val resolvedMediaUrls = when {
+                            ad.mediaUrls.isNotEmpty() -> ad.mediaUrls
+                            !ad.imageUrl.isNullOrBlank() -> listOf(ad.imageUrl)
+                            !ad.videoUrl.isNullOrBlank() -> listOf(ad.videoUrl)
+                            else -> emptyList()
+                        }
+                        val cleanDescription = ad.description.trim().let {
+                            if (it.equals("null", ignoreCase = true) || it.equals("undefined", ignoreCase = true)) "" else it
+                        }
+                        val resolvedHeadline = ad.headline.ifBlank { ad.title.ifBlank { ad.campaignName } }
+                        val resolvedCta = ad.ctaText.ifBlank { "Learn More" }
+                        Post(
+                            id = adPostId,
+                            userId = ad.advertiserId ?: ad.brandId ?: 0L,
+                            author = User(
+                                id = ad.advertiserId ?: ad.brandId ?: 0L,
+                                name = ad.sponsorName.ifBlank { ad.campaignName.ifBlank { "Sponsored" } },
+                                username = ad.sponsorName.lowercase().replace(" ", ""),
+                                profileImageUrl = ad.sponsorAvatar,
+                                isVerified = true
+                            ),
+                            content = cleanDescription,
+                            timestamp = "Ad",
+                            mediaUrl = ad.imageUrl ?: ad.videoUrl ?: resolvedMediaUrls.firstOrNull(),
+                            mediaUrls = resolvedMediaUrls,
+                            mediaTypes = ad.mediaTypes,
+                            videoUrl = ad.videoUrl,
+                            mediaType = if (ad.isVideo) "video" else "image",
+                            isSponsored = true,
+                            postType = "ad",
+                            sponsoredHeadline = resolvedHeadline,
+                            sponsoredCtaText = resolvedCta,
+                            sponsoredCtaUrl = ad.ctaUrl,
+                            sponsoredMeta = SponsoredMeta(
+                                adId = ad.id,
+                                advertiserId = ad.advertiserId ?: ad.brandId ?: 0L,
+                                campaignName = ad.campaignName.ifBlank { ad.sponsorName.ifBlank { "Sponsored" } },
+                                headline = resolvedHeadline,
+                                ctaText = resolvedCta,
+                                ctaUrl = ad.ctaUrl,
+                                contactType = ad.contactType,
+                                phoneNumber = ad.phoneNumber.orEmpty(),
+                                emailAddress = ad.emailAddress.orEmpty()
+                            ),
+                            location = ad.location.takeIf { it.isNotBlank() && !it.equals("Global", ignoreCase = true) },
+                            likesCount = 0,
+                            commentsCount = 0,
+                            sharesCount = 0
+                        )
+                    }
                 }
             }
-            result
         }
         merged.distinctBy { "${it.postType}:${it.id}" }
     }
@@ -1759,6 +1796,32 @@ fun WebPostCard(
         (post.mediaMeta.firstOrNull()?.type == "video")
     }
 
+    val isAdPost = post.isSponsored || post.postType == "ad" || post.postType == "sponsored"
+    val resolvedAdId = remember(post.sponsoredMeta?.adId, post.id, isAdPost) {
+        val metaId = post.sponsoredMeta?.adId ?: 0L
+        when {
+            metaId > 0L -> metaId
+            isAdPost && post.id > 0L -> post.id
+            else -> 0L
+        }
+    }
+    val adViewerId = remember(currentUser.id, currentUser.role) {
+        if (currentUser.id > 0L && !currentUser.role.equals("guest", ignoreCase = true)) currentUser.id else null
+    }
+    val adActionContext = LocalContext.current
+    val adTrackingScope = rememberCoroutineScope()
+
+    // Record ad impression once per session when sponsored card becomes visible.
+    // Note: backend POST /api/ads/impression already increments BOTH impressions & views;
+    // do NOT also call /api/ads/view on mount!
+    LaunchedEffect(isAdPost, resolvedAdId, isVisible) {
+        if (isAdPost && isVisible && resolvedAdId > 0L) {
+            if (com.unera.social.ui.components.AdSessionTracker.shouldRecordImpression("feed", resolvedAdId)) {
+                com.unera.social.data.AdsApiService.recordImpression(resolvedAdId, adViewerId)
+            }
+        }
+    }
+
     LaunchedEffect(post.id, currentUser.id, isVideoPost) {
         if (!isVideoPost && post.id > 0L && currentUser.id > 0L) {
             com.unera.social.data.PostViewTracker.trackPostView(
@@ -2594,7 +2657,16 @@ fun WebPostCard(
                             com.unera.social.ui.components.MediaGrid(
                                 media = postMediaItems,
                                 mediaTier = mediaTier,
-                                onImageClick = { idx -> onOpenGallery(mediaList, idx) }
+                                onImageClick = { idx ->
+                                    if (isAdPost && resolvedAdId > 0L) {
+                                        if (com.unera.social.ui.components.AdSessionTracker.shouldRecordView("feed_media", resolvedAdId)) {
+                                            adTrackingScope.launch {
+                                                com.unera.social.data.AdsApiService.recordView(resolvedAdId, adViewerId)
+                                            }
+                                        }
+                                    }
+                                    onOpenGallery(mediaList, idx)
+                                }
                             )
                         }
                     } else if (!hasMedia) {
@@ -2608,10 +2680,12 @@ fun WebPostCard(
                 }
             }
 
-            // Sponsored CTA Button (labeled Ad)
-            val isAd = post.isSponsored || post.postType == "ad" || post.postType == "sponsored"
+            // Sponsored CTA Button (labeled Ad) — records POST /api/ads/click & executes contact priority
+            val isAd = isAdPost
             if (isAd) {
-                val cta = post.sponsoredCtaText.ifBlank { if (post.product != null) "Shop Now" else "Learn More" }
+                val meta = post.sponsoredMeta
+                val cta = meta?.ctaText?.takeIf { it.isNotBlank() }
+                    ?: post.sponsoredCtaText.ifBlank { if (post.product != null) "Shop Now" else "Learn More" }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2619,13 +2693,27 @@ fun WebPostCard(
                 ) {
                     Button(
                         onClick = {
+                            if (resolvedAdId > 0L) {
+                                adTrackingScope.launch {
+                                    com.unera.social.data.AdsApiService.recordClick(resolvedAdId, adViewerId)
+                                }
+                            }
                             if (post.product != null) {
                                 onOpenProduct(post.product)
+                            } else {
+                                com.unera.social.ui.components.AdActionUtils.openAdAction(
+                                    context = adActionContext,
+                                    contactType = meta?.contactType,
+                                    destinationUrl = meta?.ctaUrl?.ifBlank { post.sponsoredCtaUrl } ?: post.sponsoredCtaUrl,
+                                    phoneNumber = meta?.phoneNumber,
+                                    emailAddress = meta?.emailAddress
+                                )
                             }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .height(50.dp)
+                            .testTag("sponsored_cta_button_${resolvedAdId}"),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1877F2))
                     ) {

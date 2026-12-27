@@ -1210,13 +1210,48 @@ object PostsApiService {
         }
 
         // Sponsored / Ad detection from feeds.ts
-        val sponsoredMeta = obj.optJSONObject("sponsored_meta") ?: metaObj?.optJSONObject("sponsored_meta")
+        val sponsoredMetaJson = obj.optJSONObject("sponsored_meta") ?: metaObj?.optJSONObject("sponsored_meta")
         val isSponsored = feedKey.startsWith("ad_post:") ||
                 obj.optBoolean("is_sponsored", false) || obj.optBoolean("sponsored", false) ||
-                metaObj?.optInt("is_sponsored", 0) == 1 || sponsoredMeta != null
-        val sponsoredHeadline = sponsoredMeta?.optString("headline") ?: obj.optString("headline", "")
-        val sponsoredCtaText = sponsoredMeta?.optString("cta_text") ?: obj.optString("cta_text", "Learn More")
-        val sponsoredCtaUrl = sponsoredMeta?.optString("cta_url") ?: obj.optString("cta_url", "")
+                metaObj?.optInt("is_sponsored", 0) == 1 || sponsoredMetaJson != null
+        val sponsoredHeadline = sponsoredMetaJson?.optString("headline")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("headline", "").takeIf { it != "null" }.orEmpty()
+        val sponsoredCtaText = sponsoredMetaJson?.optString("cta_text")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("cta_text", "Learn More").takeIf { it.isNotBlank() && it != "null" }
+            ?: "Learn More"
+        val sponsoredCtaUrl = sponsoredMetaJson?.optString("cta_url")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: sponsoredMetaJson?.optString("destination_url")?.takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("cta_url", "").takeIf { it != "null" }.orEmpty()
+        val parsedSponsoredMeta = if (isSponsored) {
+            val smAdId = sponsoredMetaJson?.optLong("ad_id", 0L)
+                ?.takeIf { it > 0L }
+                ?: obj.optLong("ad_id", 0L).takeIf { it > 0L }
+                ?: 0L
+            val smAdvertiserId = sponsoredMetaJson?.optLong("advertiser_id", 0L)
+                ?.takeIf { it > 0L }
+                ?: userId
+            val smCampaignName = sponsoredMetaJson?.optString("campaign_name")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: sponsoredHeadline.ifBlank { "Sponsored" }
+            val smPhone = sponsoredMetaJson?.optString("phone_number")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            val smEmail = sponsoredMetaJson?.optString("email_address")?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            val smContactType = sponsoredMetaJson?.optString("contact_type")?.takeIf { it.isNotBlank() && it != "null" }?.lowercase()
+                ?: when {
+                    smPhone.isNotBlank() -> "phone"
+                    smEmail.isNotBlank() -> "email"
+                    else -> "link"
+                }
+            SponsoredMeta(
+                adId = smAdId,
+                advertiserId = smAdvertiserId,
+                campaignName = smCampaignName,
+                headline = sponsoredHeadline,
+                ctaText = sponsoredCtaText,
+                ctaUrl = sponsoredCtaUrl,
+                contactType = smContactType,
+                phoneNumber = smPhone,
+                emailAddress = smEmail
+            )
+        } else null
 
         // Reactions list
         val reactionsList = mutableListOf<UserReaction>()
@@ -1396,6 +1431,7 @@ object PostsApiService {
             sponsoredHeadline = sponsoredHeadline,
             sponsoredCtaText = sponsoredCtaText,
             sponsoredCtaUrl = sponsoredCtaUrl,
+            sponsoredMeta = parsedSponsoredMeta,
             videoUrl = finalVideoUrl,
             mediaType = finalMediaType,
             createdAt = rawDate,

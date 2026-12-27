@@ -482,10 +482,7 @@ fun FeatheredApp(
                         products = uiState.products,
                         adCampaigns = uiState.adCampaigns,
                         onViewProduct = { productId ->
-                            val prod = uiState.products.find { it.id == productId }
-                            if (prod != null) {
-                                viewModel.setSelectedProductForDetail(prod)
-                            }
+                            viewModel.openProductById(productId)
                         },
                         allUsers = uiState.users,
                         peopleYouMayKnow = uiState.peopleYouMayKnow,
@@ -682,8 +679,7 @@ fun FeatheredApp(
                         onStartNewChat = { user -> viewModel.startConversationWithUser(user) },
                         onRefresh = { viewModel.refreshConversations() },
                         onViewProduct = { pid ->
-                            val product = uiState.products.find { it.id == pid }
-                            if (product != null) viewModel.setSelectedProductForDetail(product)
+                            viewModel.openProductById(pid)
                         },
                         onDownloadAttachment = { att -> viewModel.downloadChatAttachment(att) },
                         modifier = screenModifier
@@ -956,6 +952,7 @@ fun FeatheredApp(
                     StoryFeedPage(
                         currentUser = uiState.currentUser,
                         stories = uiState.stories,
+                        ads = uiState.sponsoredFeedAds,
                         onBack = { viewModel.setScreen(Screen.FEED) },
                         onAddStoryClick = { viewModel.setShowCreateStoryDialog(true) },
                         onStoryClick = { story -> viewModel.setSelectedStory(story) },
@@ -1097,11 +1094,13 @@ fun FeatheredApp(
                         currentUser = uiState.currentUser,
                         userPosts = uiState.posts.filter { it.author.id == uiState.currentUser.id },
                         initialPost = uiState.activeAdCampaignToBoostPost,
+                        isLoading = uiState.isMyAdsLoading,
+                        onRefresh = { viewModel.fetchMyAds() },
                         onPauseCampaign = { viewModel.pauseAdCampaign(it) },
                         onResumeCampaign = { viewModel.resumeAdCampaign(it) },
                         onDeleteCampaign = { viewModel.deleteAdCampaign(it) },
-                        onCreateCampaign = { postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days ->
-                            viewModel.createAdCampaign(postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days)
+                        onCreateCampaign = { postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days, onResult ->
+                            viewModel.createAdCampaign(postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days, onResult)
                         },
                         onBack = {
                             viewModel.setAdCampaignToBoostPost(null)

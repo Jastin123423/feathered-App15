@@ -398,18 +398,31 @@ data class Post(
 data class SponsoredFeedAd(
     val id: Long,
     val postId: Long? = null,
+    val advertiserId: Long? = null,
+    val campaignName: String = "",
     val title: String = "",
     val headline: String = "",
     val description: String = "",
     val imageUrl: String? = null,
     val videoUrl: String? = null,
+    val mediaUrls: List<String> = emptyList(),
+    val mediaTypes: List<String> = emptyList(),
+    val contactType: String = "link", // "link", "phone", "email"
     val ctaText: String = "Learn More",
     val ctaUrl: String = "",
+    val phoneNumber: String? = null,
+    val emailAddress: String? = null,
     val sponsorName: String = "Sponsored",
     val sponsorAvatar: String = "",
     val location: String = "Global",
     val brandId: Long? = null,
-    val isVideo: Boolean = false
+    val isVideo: Boolean = false,
+    val impressions: Int = 0,
+    val clicks: Int = 0,
+    val views: Int = 0,
+    val ctr: Double = 0.0,
+    val startDate: String = "",
+    val endDate: String = ""
 )
 
 data class Story(
@@ -823,23 +836,28 @@ data class SongComment(
 
 data class AdCampaign(
     val id: Long,
+    val advertiserId: Long = 0L,
     val name: String = "",
     val type: String = "image", // "image" or "video"
     val status: String = "active", // "active", "paused", "completed"
     val mediaUrl: String? = null,
     val mediaUrls: List<String> = emptyList(),
+    val mediaTypes: List<String> = emptyList(),
     val description: String = "",
+    val contactType: String = "link", // "link", "phone", "email"
     val cta: String = "Learn More",
     val link: String? = null,
     val phone: String? = null,
     val email: String? = null,
     val location: String = "Global",
-    val budget: Int = 5,
-    val days: Int = 7,
-    val startDate: String = "2026-03-01",
-    val endDate: String = "2026-03-08",
+    val budget: Int = 0,
+    val days: Int = 3,
+    val startDate: String = "",
+    val endDate: String = "",
     val impressions: Int = 0,
     val views: Int = 0,
     val clicks: Int = 0,
+    val ctr: Double = 0.0,
+    val isFree: Boolean = true,
     val postId: Long? = null
 )

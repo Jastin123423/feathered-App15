@@ -302,31 +302,27 @@ fun ReelsScreen(
         videoMap.values.toList()
     }
 
-    // 4. Mix organic videos and sponsored ads
+    // 4. Deterministically mix organic videos and sponsored ads using AdMixer [4, 6, 5, 7, 5, 6, 4, 7]
     val mixedVideos = remember(allVideos, internalAds, internalPosts, users) {
         if (internalAds.isEmpty()) {
             allVideos
+        } else if (allVideos.isEmpty()) {
+            internalAds.map { ad -> transformAdToPost(ad, internalPosts, users) }
         } else {
-            val result = mutableListOf<Post>()
-            var adIndex = 0
-            val minSpacing = 4
-
-            allVideos.forEachIndexed { index, videoPost ->
-                result.add(videoPost)
-                if ((index + 1) % minSpacing == 0 && adIndex < internalAds.size) {
-                    val ad = internalAds[adIndex % internalAds.size]
-                    adIndex++
-                    result.add(transformAdToPost(ad, internalPosts, users))
+            com.unera.social.ui.components.AdMixer.mixOrganicAndSponsored(
+                organic = allVideos,
+                ads = internalAds,
+                minSpacing = 4,
+                maxSpacing = 7,
+                initialOffset = 2,
+                adKeySelector = { it.id }
+            ).map { mixed ->
+                when (mixed) {
+                    is com.unera.social.ui.components.AdMixer.MixedItem.Organic -> mixed.item
+                    is com.unera.social.ui.components.AdMixer.MixedItem.Sponsored ->
+                        transformAdToPost(mixed.ad, internalPosts, users)
                 }
             }
-
-            if (allVideos.isEmpty()) {
-                internalAds.forEach { ad ->
-                    result.add(transformAdToPost(ad, internalPosts, users))
-                }
-            }
-
-            result
         }
     }
 
@@ -802,6 +798,39 @@ private fun FacebookVideoItemView(
         }
     }
 
+    // Ad tracking for sponsored video cards:
+    // - /api/ads/impression fires once when card becomes active (also increments views on backend)
+    // - /api/ads/view fires once when deliberate video playback is actively running
+    val isSponsoredReel = post.isSponsored || post.postType == "sponsored" || post.postType == "ad"
+    val resolvedReelAdId = remember(post.sponsoredMeta?.adId, post.id, isSponsoredReel) {
+        val metaId = post.sponsoredMeta?.adId ?: 0L
+        when {
+            metaId > 0L -> metaId
+            isSponsoredReel && post.id < 0L -> -post.id
+            isSponsoredReel && post.id > 0L -> post.id
+            else -> 0L
+        }
+    }
+    val adViewerId = remember(currentUser?.id, effectiveIsGuest) {
+        if (effectiveIsGuest) null else currentUser?.id?.takeIf { it > 0L }
+    }
+
+    LaunchedEffect(isActive, isSponsoredReel, resolvedReelAdId) {
+        if (isActive && isSponsoredReel && resolvedReelAdId > 0L) {
+            if (com.unera.social.ui.components.AdSessionTracker.shouldRecordImpression("reels", resolvedReelAdId)) {
+                com.unera.social.data.AdsApiService.recordImpression(resolvedReelAdId, adViewerId)
+            }
+        }
+    }
+
+    LaunchedEffect(isActive, isPlaying, isVideoReady, isSponsoredReel, resolvedReelAdId) {
+        if (isActive && isPlaying && isVideoReady && isSponsoredReel && resolvedReelAdId > 0L) {
+            if (com.unera.social.ui.components.AdSessionTracker.shouldRecordView("reels_play", resolvedReelAdId)) {
+                com.unera.social.data.AdsApiService.recordView(resolvedReelAdId, adViewerId)
+            }
+        }
+    }
+
     // Record video views ONLY in Reelvideo page when actively watched
     LaunchedEffect(isActive, isPlaying, post.id, currentUser?.id) {
         val uid = currentUser?.id ?: 0L
@@ -1192,27 +1221,36 @@ private fun FacebookVideoItemView(
                         }
 
                         // Sponsored Call-to-Action Bar
-                        if (post.isSponsored || post.postType == "sponsored") {
+                        if (isSponsoredReel) {
+                            val sm = post.sponsoredMeta
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = FbBlue,
                                 modifier = Modifier
                                     .fillMaxWidth(0.9f)
                                     .scrollSafeClickable {
-                                        if (post.sponsoredCtaUrl.isNotBlank()) {
-                                            try {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.sponsoredCtaUrl)))
-                                            } catch (_: Exception) {}
+                                        if (resolvedReelAdId > 0L) {
+                                            coroutineScope.launch {
+                                                com.unera.social.data.AdsApiService.recordClick(resolvedReelAdId, adViewerId)
+                                            }
                                         }
+                                        com.unera.social.ui.components.AdActionUtils.openAdAction(
+                                            context = context,
+                                            contactType = sm?.contactType,
+                                            destinationUrl = sm?.ctaUrl?.ifBlank { post.sponsoredCtaUrl } ?: post.sponsoredCtaUrl,
+                                            phoneNumber = sm?.phoneNumber,
+                                            emailAddress = sm?.emailAddress
+                                        )
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = post.sponsoredCtaText.ifBlank { "Learn More" },
+                                        text = sm?.ctaText?.ifBlank { post.sponsoredCtaText }
+                                            ?: post.sponsoredCtaText.ifBlank { "Learn More" },
                                         color = Color.White,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 14.sp,
@@ -1612,37 +1650,54 @@ private fun FacebookVideoItemView(
 
 
 private fun transformAdToPost(ad: SponsoredFeedAd, posts: List<Post>, users: List<User>): Post {
-    val originalPost = posts.find { it.id == ad.id }
-    val matchedUser = users.find { it.id == (ad.brandId ?: ad.id) }
-    val authorName = originalPost?.author?.name ?: matchedUser?.name ?: ad.sponsorName.ifBlank { "Sponsored" }
+    val originalPost = ad.postId?.let { pid -> posts.find { it.id == pid } }
+    val advertiserLookupId = ad.advertiserId ?: ad.brandId
+    val matchedUser = advertiserLookupId?.let { uid -> users.find { it.id == uid } }
+    val authorName = originalPost?.author?.name
+        ?: matchedUser?.name
+        ?: ad.sponsorName.ifBlank { ad.campaignName.ifBlank { "Sponsored" } }
     val authorAvatar = originalPost?.author?.profileImageUrl ?: matchedUser?.profileImageUrl ?: ad.sponsorAvatar
-    val authorId = originalPost?.author?.id ?: matchedUser?.id ?: -(ad.id.coerceAtLeast(1L))
+    val authorId = originalPost?.author?.id ?: matchedUser?.id ?: advertiserLookupId ?: -(ad.id.coerceAtLeast(1L))
 
     val authorObj = User(
         id = authorId,
         name = authorName,
         username = originalPost?.author?.username ?: matchedUser?.username ?: "@${authorName.lowercase().replace(" ", "")}",
-        profileImageUrl = authorAvatar.ifBlank { "https://ui-avatars.com/api/?name=${authorName}&background=1877F2&color=fff" },
+        profileImageUrl = authorAvatar,
         isVerified = originalPost?.author?.isVerified ?: matchedUser?.isVerified ?: true
     )
 
-    val mediaUrl = ad.videoUrl ?: ad.imageUrl ?: originalPost?.mediaUrl ?: ""
+    val mediaUrl = ad.videoUrl ?: ad.imageUrl ?: ad.mediaUrls.firstOrNull() ?: originalPost?.mediaUrl ?: ""
     val isVideo = ad.isVideo || (ad.videoUrl != null) || isVideoUrl(mediaUrl)
+    val resolvedHeadline = ad.headline.ifBlank { ad.title.ifBlank { ad.campaignName } }
+    val resolvedCta = ad.ctaText.ifBlank { "Learn More" }
 
     return Post(
         id = -(ad.id.coerceAtLeast(1L)),
         author = authorObj,
-        content = originalPost?.content ?: ad.headline.ifBlank { ad.description },
+        content = originalPost?.content ?: ad.description.ifBlank { resolvedHeadline },
         mediaUrl = mediaUrl,
-        mediaUrls = if (mediaUrl.isNotBlank()) listOf(mediaUrl) else emptyList(),
+        mediaUrls = ad.mediaUrls.ifEmpty { if (mediaUrl.isNotBlank()) listOf(mediaUrl) else emptyList() },
+        mediaTypes = ad.mediaTypes,
         videoUrl = if (isVideo) mediaUrl else null,
         postType = if (isVideo) "video" else "sponsored",
         mediaType = if (isVideo) "video" else "image",
         timestamp = "Sponsored",
         isSponsored = true,
-        sponsoredHeadline = ad.headline.ifBlank { ad.title },
-        sponsoredCtaText = ad.ctaText.ifBlank { "Learn More" },
+        sponsoredHeadline = resolvedHeadline,
+        sponsoredCtaText = resolvedCta,
         sponsoredCtaUrl = ad.ctaUrl,
+        sponsoredMeta = SponsoredMeta(
+            adId = ad.id,
+            advertiserId = advertiserLookupId ?: 0L,
+            campaignName = ad.campaignName.ifBlank { authorName },
+            headline = resolvedHeadline,
+            ctaText = resolvedCta,
+            ctaUrl = ad.ctaUrl,
+            contactType = ad.contactType,
+            phoneNumber = ad.phoneNumber.orEmpty(),
+            emailAddress = ad.emailAddress.orEmpty()
+        ),
         likesCount = originalPost?.likesCount ?: 0,
         commentsCount = originalPost?.commentsCount ?: 0,
         sharesCount = originalPost?.sharesCount ?: 0,

@@ -107,14 +107,19 @@ object MessagesCache {
                 val otherName = obj.optString("other_name", "User")
                 val otherAvatar = obj.optString("other_profile_image_url", "").takeIf { it.isNotBlank() && it != "null" } ?: ""
                 val rawLastText = obj.optString("last_text_preview", "")
-                val cleanedLastText = if (
+                val cleanedLastText = when {
                     rawLastText.contains("missed voice call", ignoreCase = true) ||
-                    rawLastText.contains("missed video call", ignoreCase = true) ||
-                    rawLastText.equals("📞 Voice call", ignoreCase = true) ||
-                    rawLastText.equals("🎥 Video call", ignoreCase = true)
-                ) {
-                    rawLastText.replace(Regex("[📞🎥📹📵❌]+\\s*"), "").trim()
-                } else rawLastText
+                        rawLastText.contains("missed video call", ignoreCase = true) ||
+                        rawLastText.equals("📞 Voice call", ignoreCase = true) ||
+                        rawLastText.equals("🎥 Video call", ignoreCase = true) -> {
+                        rawLastText.replace(Regex("[📞🎥📹📵❌]+\\s*"), "").trim()
+                    }
+                    rawLastText.contains("[product:") -> {
+                        com.unera.social.ui.components.ChatMessageUtils.stripProductTag(rawLastText)
+                            .ifBlank { "MarketPoint product" }
+                    }
+                    else -> rawLastText
+                }
                 val sanitizedLastText = if (
                     cleanedLastText.equals("Started a conversation", ignoreCase = true) ||
                     cleanedLastText.equals("Started conversation", ignoreCase = true) ||
@@ -131,7 +136,8 @@ object MessagesCache {
                     val cachedLast = cachedVisibleMsgs.lastOrNull()
                     when {
                         cachedLast == null -> ""
-                        cachedLast.text.isNotBlank() -> cachedLast.text.trim()
+                        cachedLast.text.isNotBlank() -> com.unera.social.ui.components.ChatMessageUtils.stripProductTag(cachedLast.text)
+                            .ifBlank { "MarketPoint product" }
                         cachedLast.attachments.isNotEmpty() -> {
                             val att = cachedLast.attachments.first()
                             when {
@@ -249,7 +255,9 @@ object MessagesCache {
     }
 
     fun parseMessage(obj: JSONObject, currentUserId: Long): ChatMessage? {
-        val id = obj.optLong("id", 0L)
+        val id = obj.optLong("id", 0L).takeIf { it > 0L }
+            ?: obj.optLong("message_id", 0L).takeIf { it > 0L }
+            ?: obj.optLong("messageId", 0L)
         val senderId = obj.optLong("sender_id", 0L)
         val recipientId = obj.optLong("recipient_id", 0L)
         val text = obj.optString("text_content", "").let { if (it == "null") "" else it }

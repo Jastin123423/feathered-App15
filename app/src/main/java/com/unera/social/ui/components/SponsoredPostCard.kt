@@ -32,6 +32,7 @@ import com.unera.social.model.Post
 import com.unera.social.model.User
 import com.unera.social.ui.theme.AppColors
 import com.unera.social.ui.theme.InterFontFamily
+import kotlinx.coroutines.launch
 
 /**
  * SponsoredPostCard - Exact native counterpart of web SponsoredPostCard.tsx
@@ -67,10 +68,24 @@ fun SponsoredPostCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     var isLiked by remember { mutableStateOf(false) }
-    var likesCount by remember { mutableStateOf(ad.clicks.coerceAtLeast(1) * 3 + 12) }
+    var likesCount by remember { mutableStateOf(0) }
     var isHidden by remember { mutableStateOf(false) }
+
+    val viewerId = remember(currentUser?.id, currentUser?.role) {
+        if (currentUser != null && currentUser.id > 0L && !currentUser.role.equals("guest", ignoreCase = true)) {
+            currentUser.id
+        } else null
+    }
+
+    // Record ad impression once per session when card mounts (backend increments both impressions & views)
+    LaunchedEffect(ad.id) {
+        if (ad.id > 0L && AdSessionTracker.shouldRecordImpression("sponsored_card", ad.id)) {
+            com.unera.social.data.AdsApiService.recordImpression(ad.id, viewerId)
+        }
+    }
 
     val colors = AppColors
     if (isHidden) {
@@ -92,42 +107,39 @@ fun SponsoredPostCard(
         return
     }
 
-    val isOwner = currentUser?.id == 1L || ad.id == 1L
+    val isOwner = viewerId != null && ad.advertiserId > 0L && viewerId == ad.advertiserId
 
-    // Clean destination domain extraction
-    val destinationDomain = remember(ad.link) {
-        try {
-            val target = ad.link
-            if (target.isNullOrBlank()) "VISIT WEBSITE"
-            else {
-                val clean = target.removePrefix("https://").removePrefix("http://").removePrefix("www.")
-                clean.split("/").firstOrNull()?.uppercase() ?: "VISIT WEBSITE"
+    // Clean destination label respecting contact priority (phone / email / link)
+    val destinationDomain = remember(ad.contactType, ad.link, ad.phone, ad.email) {
+        when (val action = AdActionUtils.resolveContactAction(ad.contactType, ad.link, ad.phone, ad.email)) {
+            is AdContactAction.Dial -> "CALL ${action.phoneNumber}"
+            is AdContactAction.Email -> action.emailAddress.uppercase()
+            is AdContactAction.OpenUrl -> {
+                val clean = action.normalizedUrl
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .removePrefix("www.")
+                clean.split("/").firstOrNull()?.uppercase()?.ifBlank { "VISIT WEBSITE" } ?: "VISIT WEBSITE"
             }
-        } catch (_: Exception) {
-            "VISIT WEBSITE"
+            AdContactAction.None -> "SPONSORED"
         }
     }
 
-    // Trigger external link or call/email
+    // Fire POST /api/ads/click and trigger contact priority action
     val handleCTAClick: () -> Unit = {
-        onClick?.invoke()
-        try {
-            when {
-                !ad.link.isNullOrBlank() -> {
-                    val fullUrl = if (ad.link.startsWith("http")) ad.link else "https://${ad.link}"
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(fullUrl))
-                    context.startActivity(intent)
-                }
-                !ad.phone.isNullOrBlank() -> {
-                    val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${ad.phone}"))
-                    context.startActivity(intent)
-                }
-                !ad.email.isNullOrBlank() -> {
-                    val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${ad.email}"))
-                    context.startActivity(intent)
-                }
+        if (ad.id > 0L) {
+            coroutineScope.launch {
+                com.unera.social.data.AdsApiService.recordClick(ad.id, viewerId)
             }
-        } catch (_: Exception) {}
+        }
+        onClick?.invoke()
+        AdActionUtils.openAdAction(
+            context = context,
+            contactType = ad.contactType,
+            destinationUrl = ad.link,
+            phoneNumber = ad.phone,
+            emailAddress = ad.email
+        )
     }
 
     val isVideo = ad.type == "video"
@@ -659,18 +671,24 @@ fun SponsoredPostCard(
     modifier: Modifier = Modifier
 ) {
     val adCampaign = remember(post) {
+        val sm = post.sponsoredMeta
         AdCampaign(
-            id = post.id,
-            name = post.sponsoredHeadline.ifBlank { post.author.name },
-            type = if (post.postType == "video") "video" else "image",
+            id = sm?.adId?.takeIf { it > 0L } ?: post.id,
+            advertiserId = sm?.advertiserId?.takeIf { it > 0L } ?: post.author.id,
+            name = sm?.campaignName?.ifBlank { post.sponsoredHeadline.ifBlank { post.author.name } }
+                ?: post.sponsoredHeadline.ifBlank { post.author.name },
+            type = if (post.postType == "video" || post.mediaType == "video") "video" else "image",
             mediaUrl = post.mediaUrl,
             mediaUrls = post.mediaUrls,
+            mediaTypes = post.mediaTypes,
             description = post.content.trim().let { if (it.equals("null", ignoreCase = true) || it.equals("undefined", ignoreCase = true)) "" else it },
-            cta = post.sponsoredCtaText.ifBlank { "Learn More" },
-            link = post.sponsoredCtaUrl,
+            contactType = sm?.contactType ?: "link",
+            cta = sm?.ctaText?.ifBlank { post.sponsoredCtaText } ?: post.sponsoredCtaText.ifBlank { "Learn More" },
+            link = sm?.ctaUrl?.ifBlank { post.sponsoredCtaUrl } ?: post.sponsoredCtaUrl,
+            phone = sm?.phoneNumber?.takeIf { it.isNotBlank() },
+            email = sm?.emailAddress?.takeIf { it.isNotBlank() },
             location = post.location ?: "Global",
-            impressions = post.likesCount * 12,
-            clicks = post.commentsCount * 4
+            postId = post.id
         )
     }
 

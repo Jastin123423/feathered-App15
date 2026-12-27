@@ -212,40 +212,75 @@ object MarketplaceApiService {
     }
 
     /**
-     * 2. GET /api/products?id={pid}
+     * 2. GET /api/products?id={pid} (with fallback to /api/products/{pid})
      * Single product details fallback
      */
     suspend fun fetchProductById(id: Long): Product? = withContext(Dispatchers.IO) {
-        try {
-            val url = URL("$BASE_URL/api/products?id=$id")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-
-            if (conn.responseCode in 200..299) {
-                val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                conn.disconnect()
-                if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val prodObj = root.optJSONObject("product") ?: root
-                    return@withContext parseProductJson(prodObj)
-                } else if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    if (arr.length() > 0) {
-                        val obj = arr.optJSONObject(0)
-                        if (obj != null) return@withContext parseProductJson(obj)
-                    }
+        if (id <= 0L) return@withContext null
+        val candidateUrls = listOf(
+            "$BASE_URL/api/products?id=$id",
+            "$BASE_URL/api/products/$id"
+        )
+        for (endpoint in candidateUrls) {
+            try {
+                val url = URL(endpoint)
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", USER_AGENT)
                 }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
+                    conn.disconnect()
+                    val parsed = parseSingleProductResponse(responseText, id)
+                    if (parsed != null) return@withContext parsed
+                } else {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
             }
-            conn.disconnect()
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
         null
+    }
+
+    private fun parseSingleProductResponse(responseText: String, targetId: Long): Product? {
+        if (responseText.startsWith("{")) {
+            val root = JSONObject(responseText)
+            val directObj = root.optJSONObject("product")
+                ?: root.optJSONObject("data")?.let { d -> d.optJSONObject("product") ?: d }
+            if (directObj != null) {
+                val parsed = parseProductJson(directObj)
+                if (parsed != null && (parsed.id == targetId || parsed.id > 0L)) return parsed
+            }
+            val arr = root.optJSONArray("products") ?: root.optJSONArray("items")
+            if (arr != null) {
+                val fromArr = findProductInArray(arr, targetId)
+                if (fromArr != null) return fromArr
+            }
+            val rootId = root.optLong("id", 0L)
+            if (rootId == targetId || (rootId > 0L && root.has("title"))) {
+                return parseProductJson(root)
+            }
+        } else if (responseText.startsWith("[")) {
+            val arr = JSONArray(responseText)
+            return findProductInArray(arr, targetId)
+        }
+        return null
+    }
+
+    private fun findProductInArray(arr: JSONArray, targetId: Long): Product? {
+        var firstValid: Product? = null
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val parsed = parseProductJson(obj) ?: continue
+            if (parsed.id == targetId) return parsed
+            if (firstValid == null && parsed.id > 0L) firstValid = parsed
+        }
+        return firstValid
     }
 
     /**

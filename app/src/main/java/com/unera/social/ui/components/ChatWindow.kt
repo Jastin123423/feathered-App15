@@ -229,7 +229,17 @@ fun ChatWindow(
     }
 
     val visibleMessages = remember(conversation.messages) {
-        conversation.messages.filter { ChatMessageUtils.shouldDisplayChatMessage(it) }
+        val seenKeys = HashSet<String>()
+        conversation.messages
+            .filter { ChatMessageUtils.shouldDisplayChatMessage(it) }
+            .filter { msg ->
+                val dedupeKey = when {
+                    msg.rawId > 0L -> "raw_${msg.rawId}"
+                    msg.id.isNotBlank() && msg.id != "0" -> "id_${msg.id}"
+                    else -> "tmp_${msg.senderId}_${msg.createdAt}_${msg.text}"
+                }
+                seenKeys.add(dedupeKey)
+            }
     }
 
     val density = LocalDensity.current
@@ -583,7 +593,16 @@ fun ChatWindow(
                 .padding(horizontal = 10.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            itemsIndexed(visibleMessages, key = { _, msg -> msg.id }) { index, msg ->
+            itemsIndexed(
+                visibleMessages,
+                key = { index, msg ->
+                    when {
+                        msg.rawId > 0L -> "raw_${msg.rawId}"
+                        msg.id.isNotBlank() && msg.id != "0" -> msg.id
+                        else -> "idx_${index}_${msg.senderId}_${msg.createdAt}"
+                    }
+                }
+            ) { index, msg ->
                 val prevMsg = visibleMessages.getOrNull(index - 1)
                 val nextMsg = visibleMessages.getOrNull(index + 1)
                 val sameAsPrev = prevMsg?.senderId == msg.senderId
@@ -610,13 +629,11 @@ fun ChatWindow(
                 }
 
                 // Check for product mention tag e.g. "[product:2]"
-                val productMatch = remember(msg.text) {
-                    val regex = Regex("\\[product:(\\d+)\\]")
-                    regex.find(msg.text)
+                val productId = remember(msg.text) {
+                    ChatMessageUtils.extractProductId(msg.text)
                 }
-                val productId = productMatch?.groupValues?.getOrNull(1)?.toLongOrNull()
                 val cleanMessageText = remember(msg.text) {
-                    msg.text.replace(Regex("\\[product:(\\d+)\\]"), "").trim()
+                    ChatMessageUtils.stripProductTag(msg.text)
                 }
 
                 val visualAttachments = remember(msg.attachments) {
@@ -923,7 +940,41 @@ fun ChatWindow(
                                         // 2. MarketPoint Product Reference Card
                                         if (productId != null) {
                                             val marketplaceContext = LocalMarketplaceContext.current
-                                            val productData = remember(productId) { marketplaceContext.getProductData(productId) }
+                                            val cachedProductData = remember(productId, marketplaceContext) {
+                                                marketplaceContext.getProductData.invoke(productId)
+                                                    ?: com.unera.social.data.SmartNavigationCache.getProduct(productId)?.data?.let { p ->
+                                                        MarketplaceProductData(
+                                                            price = p.price,
+                                                            location = p.location,
+                                                            currency = p.currency,
+                                                            title = p.title,
+                                                            imageUrl = p.imageUrl
+                                                        )
+                                                    }
+                                            }
+                                            val fetchedProductData by produceState<MarketplaceProductData?>(
+                                                initialValue = cachedProductData,
+                                                key1 = productId,
+                                                key2 = cachedProductData
+                                            ) {
+                                                if (cachedProductData != null) {
+                                                    value = cachedProductData
+                                                } else {
+                                                    val fetched = com.unera.social.data.MarketplaceApiService.fetchProductById(productId)
+                                                    if (fetched != null) {
+                                                        com.unera.social.data.SmartNavigationCache.cacheProduct(fetched)
+                                                        value = MarketplaceProductData(
+                                                            price = fetched.price,
+                                                            location = fetched.location,
+                                                            currency = fetched.currency,
+                                                            title = fetched.title,
+                                                            imageUrl = fetched.imageUrl
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val productData = cachedProductData ?: fetchedProductData
+                                            val thumbUrl = productData?.imageUrl
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
                                                 color = if (isMine) Color.Black.copy(alpha = 0.25f) else if (AppColors.isLight) AppColors.bgBlueTint else AppColors.primaryBlue.copy(alpha = 0.15f),
@@ -931,17 +982,21 @@ fun ChatWindow(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(bottom = 6.dp)
-                                                    .clickable { (onViewProduct ?: marketplaceContext.onViewProduct).invoke(productId) }
+                                                    .clickable {
+                                                        val handler = onViewProduct ?: { pid -> marketplaceContext.onViewProduct.invoke(pid) }
+                                                        handler.invoke(productId)
+                                                    }
+                                                    .testTag("chat_product_card_$productId")
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(8.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    if (!productData?.imageUrl.isNullOrBlank()) {
+                                                    if (!thumbUrl.isNullOrBlank()) {
                                                         AsyncImage(
-                                                            model = productData!!.imageUrl,
-                                                            contentDescription = productData.title,
+                                                            model = thumbUrl,
+                                                            contentDescription = productData?.title ?: "MarketPoint product",
                                                             contentScale = ContentScale.Crop,
                                                             modifier = Modifier
                                                                 .size(36.dp)
@@ -965,7 +1020,7 @@ fun ChatWindow(
                                                     }
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = productData?.title ?: "MarketPoint Listing",
+                                                            text = productData?.title?.takeIf { it.isNotBlank() } ?: "MarketPoint Listing",
                                                             fontSize = 12.sp,
                                                             color = if (isMine) Color.White else AppColors.textPrimary,
                                                             fontFamily = InterFontFamily,
@@ -975,8 +1030,9 @@ fun ChatWindow(
                                                         )
                                                         Text(
                                                             text = if (productData != null) {
-                                                                "${productData.currency ?: "TZS"} ${String.format("%,.0f", productData.price)} • ${productData.location}"
-                                                            } else "Item #$productId",
+                                                                val locSuffix = if (productData.location.isNotBlank()) " • ${productData.location}" else ""
+                                                                "${productData.currency ?: "TZS"} ${String.format(java.util.Locale.US, "%,.0f", productData.price)}$locSuffix"
+                                                            } else "Tap to view item #$productId",
                                                             fontSize = 11.sp,
                                                             fontFamily = InterFontFamily,
                                                             fontWeight = FontWeight.SemiBold,
@@ -1387,7 +1443,7 @@ fun ChatWindow(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${product.currency ?: "TZS"} ${String.format("%,.0f", product.price)} • Tap Send when ready",
+                                text = "${product.currency ?: "TZS"} ${String.format(java.util.Locale.US, "%,.0f", product.price)} • Tap Send when ready",
                                 fontSize = 11.sp,
                                 fontFamily = InterFontFamily,
                                 color = AppColors.primaryBlue,
@@ -1608,6 +1664,7 @@ fun ChatWindow(
                                 editTarget = null
                             } else {
                                 val finalMessage = if (draftProduct != null) {
+                                    com.unera.social.data.SmartNavigationCache.cacheProduct(draftProduct)
                                     val baseText = textToSend.ifBlank { "Interested in ${draftProduct.title}" }
                                     if (baseText.contains("[product:${draftProduct.id}]")) baseText
                                     else "$baseText [product:${draftProduct.id}]"
@@ -1620,6 +1677,7 @@ fun ChatWindow(
                             inputText = ""
                             lastAppliedDraft = ""
                             onClearDraft?.invoke()
+                            onClearProductDraft?.invoke()
                         },
                         modifier = Modifier
                             .size(36.dp)

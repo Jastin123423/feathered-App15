@@ -78,7 +78,8 @@ fun AdCreator(
         cta: String,
         location: String,
         budget: Int,
-        days: Int
+        days: Int,
+        onResult: (Boolean, String?) -> Unit
     ) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -89,14 +90,15 @@ fun AdCreator(
 
     // Form data
     var campaignName by remember {
-        mutableStateOf(initialPost?.content?.take(30) ?: "New Campaign")
+        mutableStateOf(initialPost?.content?.take(30)?.ifBlank { "New Campaign" } ?: "New Campaign")
     }
-    var contactValue by remember { mutableStateOf("https://example.com") }
+    var contactValue by remember { mutableStateOf("") }
     var selectedCta by remember { mutableStateOf("Learn More") }
     var targetLocation by remember { mutableStateOf("Global") }
     var dailyBudget by remember { mutableFloatStateOf(5f) }
     var durationDays by remember { mutableFloatStateOf(7f) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var submitError by remember { mutableStateOf<String?>(null) }
 
     val distinctUserPosts = remember(userPosts) { userPosts.distinctBy { it.id } }
 
@@ -570,8 +572,11 @@ fun AdCreator(
                                     val isSel = contactType == method
                                     Surface(
                                         onClick = {
-                                            contactType = method
-                                            contactValue = method.placeholder
+                                            if (contactType != method) {
+                                                contactType = method
+                                                contactValue = ""
+                                                submitError = null
+                                            }
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (isSel) AppColors.primaryBlue else AppColors.bgCard,
@@ -916,13 +921,35 @@ fun AdCreator(
                             }
                         }
 
+                        if (!submitError.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AppColors.dangerText.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, AppColors.dangerText.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = submitError.orEmpty(),
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppColors.dangerText,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        }
+
                         // Action Buttons: Edit Details & Launch
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Button(
-                                onClick = { step = 2 },
+                                onClick = {
+                                    submitError = null
+                                    step = 2
+                                },
+                                enabled = !isSubmitting,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.bgChip, contentColor = AppColors.textPrimary),
                                 modifier = Modifier
@@ -934,33 +961,48 @@ fun AdCreator(
 
                             Button(
                                 onClick = {
+                                    if (isSubmitting) return@Button
+                                    val targetPost = selectedPost
+                                    if (targetPost == null || targetPost.id <= 0L) {
+                                        submitError = "Please select a valid post to promote."
+                                        return@Button
+                                    }
+                                    val cleanContact = contactValue.trim()
                                     isSubmitting = true
+                                    submitError = null
                                     onCreateCampaign(
-                                        selectedPost?.id,
-                                        campaignName,
+                                        targetPost.id,
+                                        campaignName.trim(),
                                         adType,
                                         currentPostMedia.firstOrNull(),
                                         currentPostMedia,
-                                        selectedPost?.content ?: "",
-                                        if (contactType == ContactMethodType.LINK) contactValue else null,
-                                        if (contactType == ContactMethodType.PHONE) contactValue else null,
-                                        if (contactType == ContactMethodType.EMAIL) contactValue else null,
+                                        targetPost.content,
+                                        if (contactType == ContactMethodType.LINK && cleanContact.isNotEmpty()) cleanContact else null,
+                                        if (contactType == ContactMethodType.PHONE && cleanContact.isNotEmpty()) cleanContact else null,
+                                        if (contactType == ContactMethodType.EMAIL && cleanContact.isNotEmpty()) cleanContact else null,
                                         selectedCta,
-                                        targetLocation,
-                                        dailyBudget.toInt(),
-                                        durationDays.toInt()
-                                    )
-                                    isSubmitting = false
-                                    step = 4
+                                        targetLocation.trim().ifBlank { "Global" },
+                                        dailyBudget.toInt().coerceAtLeast(0),
+                                        durationDays.toInt().coerceAtLeast(1)
+                                    ) { success, message ->
+                                        isSubmitting = false
+                                        if (success) {
+                                            step = 4
+                                        } else {
+                                            submitError = message ?: "Failed to launch campaign. Please try again."
+                                        }
+                                    }
                                 },
+                                enabled = !isSubmitting,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                                 modifier = Modifier
                                     .weight(2f)
                                     .height(50.dp)
+                                    .testTag("launch_campaign_button")
                             ) {
                                 if (isSubmitting) {
-                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp))
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                 } else {
                                     Text("Launch Free Campaign", fontFamily = InterFontFamily, fontWeight = FontWeight.Medium, color = Color.White)
                                 }

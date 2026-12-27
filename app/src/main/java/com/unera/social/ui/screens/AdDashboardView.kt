@@ -87,20 +87,15 @@ fun AdDashboardView(
         }
     }
 
-    // Weekly Mock Data matching web Dashboard.tsx
-    val weeklyData = remember {
-        listOf(
-            WeeklyDayData("Mon", 1200, 45),
-            WeeklyDayData("Tue", 1350, 52),
-            WeeklyDayData("Wed", 1100, 38),
-            WeeklyDayData("Thu", 1800, 72),
-            WeeklyDayData("Fri", 2100, 88),
-            WeeklyDayData("Sat", 1900, 76),
-            WeeklyDayData("Sun", 1600, 61)
-        )
+    // Live campaign performance bars derived strictly from GET /api/ads/my (zero mock data)
+    val chartCampaigns = remember(campaigns) {
+        campaigns.distinctBy { it.id }.take(7)
     }
-
-    val maxWeeklyImpression = 2100f
+    val maxCampaignImpression = remember(chartCampaigns) {
+        chartCampaigns.maxOfOrNull { maxOf(it.impressions, it.views, it.clicks) }
+            ?.coerceAtLeast(1)
+            ?.toFloat() ?: 1f
+    }
 
     val emeraldText = if (AppColors.isLight) Color(0xFF059669) else Color(0xFF34D399)
     val emeraldSub = if (AppColors.isLight) Color(0xFF047857) else Color(0xFF6EE7B7)
@@ -199,20 +194,18 @@ fun AdDashboardView(
                     title = "Total Impressions",
                     value = formatNumber(totalImpressions),
                     icon = Icons.Default.Visibility,
-                    trend = "up",
-                    trendValue = "12.5%",
                     iconBgColor = Color(0xFF3B82F6).copy(alpha = 0.15f),
                     iconTint = blueText,
+                    subtitleNote = if (campaigns.isEmpty()) "No active ads yet" else "Across ${campaigns.size} campaign${if (campaigns.size == 1) "" else "s"}",
                     modifier = Modifier.weight(1f)
                 )
                 DashboardStatCard(
                     title = "Total Clicks",
                     value = formatNumber(totalClicks),
                     icon = Icons.Default.TouchApp,
-                    trend = "up",
-                    trendValue = "8.2%",
                     iconBgColor = Color(0xFF10B981).copy(alpha = 0.15f),
                     iconTint = emeraldText,
+                    subtitleNote = "$overallCtr% overall CTR",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -225,18 +218,15 @@ fun AdDashboardView(
                     title = "Total Views",
                     value = formatNumber(totalViews),
                     icon = Icons.Default.PlayArrow,
-                    trend = "down",
-                    trendValue = "3.1%",
                     iconBgColor = Color(0xFFF59E0B).copy(alpha = 0.15f),
                     iconTint = amberText,
+                    subtitleNote = if (activeCampaigns > 0) "$activeCampaigns active now" else "Live ad views",
                     modifier = Modifier.weight(1f)
                 )
                 DashboardStatCard(
                     title = "Total Spend",
                     value = "$${totalSpend}",
                     icon = Icons.Default.AttachMoney,
-                    trend = "up",
-                    trendValue = "15.3%",
                     iconBgColor = Color(0xFFF43F5E).copy(alpha = 0.15f),
                     iconTint = Color(0xFFE11D48),
                     subtitleNote = "100% Free Promo",
@@ -413,214 +403,217 @@ fun AdDashboardView(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Weekly Performance",
-                        fontSize = 17.sp,
-                        fontFamily = InterFontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppColors.textPrimary
-                    )
-
-                    Box {
-                        Surface(
-                            onClick = { showTimeDropdown = true },
-                            shape = RoundedCornerShape(8.dp),
-                            color = AppColors.bgInput,
-                            border = BorderStroke(1.dp, AppColors.borderStrong)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = selectedTimeRange,
-                                    fontSize = 12.sp,
-                                    fontFamily = InterFontFamily,
-                                    color = AppColors.textBody,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Icon(
-                                    imageVector = Icons.Default.ArrowDropDown,
-                                    contentDescription = null,
-                                    tint = AppColors.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-
-                        DropdownMenu(
-                            expanded = showTimeDropdown,
-                            onDismissRequest = { showTimeDropdown = false },
-                            modifier = Modifier.background(AppColors.bgCard)
-                        ) {
-                            listOf("Last 7 days", "Last 30 days", "Last 90 days").forEach { opt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            opt,
-                                            color = AppColors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    },
-                                    onClick = {
-                                        selectedTimeRange = opt
-                                        showTimeDropdown = false
-                                    }
-                                )
-                            }
-                        }
+                    Column {
+                        Text(
+                            text = "Campaign Performance",
+                            fontSize = 17.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppColors.textPrimary
+                        )
+                        Text(
+                            text = "Live impressions & clicks per campaign",
+                            fontSize = 12.sp,
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            color = AppColors.textSecondary
+                        )
                     }
-                }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                var selectedDayTooltip by remember { mutableStateOf<WeeklyDayData?>(null) }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    weeklyData.forEach { day ->
-                        val imprFraction = (day.impressions / maxWeeklyImpression).coerceIn(0.1f, 1f)
-                        val clickFraction = ((day.clicks * 20f) / maxWeeklyImpression).coerceIn(0.05f, 0.9f)
-                        val isSelected = selectedDayTooltip?.day == day.day
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable {
-                                    selectedDayTooltip = if (isSelected) null else day
-                                },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Bottom
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentAlignment = Alignment.BottomCenter
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AppColors.bgChip.copy(alpha = 0.65f))
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(fraction = imprFraction)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            if (isSelected) Color(0xFF3B82F6)
-                                            else Color(0xFF3B82F6).copy(alpha = 0.8f)
-                                        )
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(fraction = clickFraction)
-                                        .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
-                                        .background(
-                                            if (isSelected) Color(0xFF10B981)
-                                            else Color(0xFF10B981).copy(alpha = 0.85f)
-                                        )
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-
-                            Text(
-                                text = day.day,
-                                fontSize = 11.sp,
-                                fontFamily = InterFontFamily,
-                                color = if (isSelected) AppColors.textPrimary else AppColors.textMuted,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
-                selectedDayTooltip?.let { day ->
                     Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp),
                         shape = RoundedCornerShape(8.dp),
                         color = AppColors.bgInput,
                         border = BorderStroke(1.dp, AppColors.borderStrong)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${day.day} Breakdown",
-                                fontSize = 12.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AppColors.textPrimary
-                            )
-                            Text(
-                                text = "Impressions: ${day.impressions} • Clicks: ${day.clicks}",
-                                fontSize = 12.sp,
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                color = skyText
-                            )
-                        }
+                        Text(
+                            text = "${chartCampaigns.size} live",
+                            fontSize = 12.sp,
+                            fontFamily = InterFontFamily,
+                            color = AppColors.textBody,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-                HorizontalDivider(color = AppColors.border, thickness = 0.5.dp)
+                Spacer(modifier = Modifier.height(20.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (chartCampaigns.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0xFF3B82F6))
+                        Text(
+                            text = "Launch a campaign to see live impressions, views, and clicks here.",
+                            fontSize = 13.sp,
+                            fontFamily = InterFontFamily,
+                            color = AppColors.textSecondary,
+                            textAlign = TextAlign.Center
                         )
-                        Text(text = "Impressions", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary)
+                    }
+                } else {
+                    var selectedCampaignTooltip by remember(chartCampaigns) {
+                        mutableStateOf<AdCampaign?>(chartCampaigns.firstOrNull())
                     }
 
-                    Spacer(modifier = Modifier.width(24.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        chartCampaigns.forEachIndexed { idx, camp ->
+                            val imprFraction = if (camp.impressions > 0) {
+                                (camp.impressions / maxCampaignImpression).coerceIn(0.08f, 1f)
+                            } else 0.04f
+                            val clickFraction = if (camp.clicks > 0) {
+                                (camp.clicks / maxCampaignImpression).coerceIn(0.06f, 0.95f)
+                            } else 0f
+                            val isSelected = selectedCampaignTooltip?.id == camp.id
+                            val shortLabel = camp.name.trim().take(6).ifBlank { "#${idx + 1}" }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clickable {
+                                        selectedCampaignTooltip = if (isSelected) null else camp
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    contentAlignment = Alignment.BottomCenter
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AppColors.bgChip.copy(alpha = 0.65f))
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .fillMaxHeight(fraction = imprFraction)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                if (isSelected) Color(0xFF3B82F6)
+                                                else Color(0xFF3B82F6).copy(alpha = 0.8f)
+                                            )
+                                    )
+
+                                    if (clickFraction > 0f) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .fillMaxHeight(fraction = clickFraction)
+                                                .clip(RoundedCornerShape(bottomStart = 6.dp, bottomEnd = 6.dp))
+                                                .background(
+                                                    if (isSelected) Color(0xFF10B981)
+                                                    else Color(0xFF10B981).copy(alpha = 0.85f)
+                                                )
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                Text(
+                                    text = shortLabel,
+                                    fontSize = 11.sp,
+                                    fontFamily = InterFontFamily,
+                                    color = if (isSelected) AppColors.textPrimary else AppColors.textMuted,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    selectedCampaignTooltip?.let { camp ->
+                        val campCtr = if (camp.impressions > 0) {
+                            String.format(Locale.US, "%.1f", (camp.clicks.toDouble() / camp.impressions.toDouble()) * 100.0)
+                        } else "0.0"
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            color = AppColors.bgInput,
+                            border = BorderStroke(1.dp, AppColors.borderStrong)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = camp.name.ifBlank { "Campaign #${camp.id}" },
+                                    fontSize = 12.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppColors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Impr: ${formatNumber(camp.impressions.toLong())} • Views: ${formatNumber(camp.views.toLong())} • Clicks: ${formatNumber(camp.clicks.toLong())} • CTR: $campCtr%",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    color = skyText
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    HorizontalDivider(color = AppColors.border, thickness = 0.5.dp)
 
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0xFF10B981))
-                        )
-                        Text(text = "Clicks", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF3B82F6))
+                            )
+                            Text(text = "Impressions", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary)
+                        }
+
+                        Spacer(modifier = Modifier.width(24.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF10B981))
+                            )
+                            Text(text = "Clicks", fontSize = 12.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary)
+                        }
                     }
                 }
             }
@@ -1096,12 +1089,6 @@ private fun DashboardStatCard(
         }
     }
 }
-
-private data class WeeklyDayData(
-    val day: String,
-    val impressions: Int,
-    val clicks: Int
-)
 
 private fun formatNumber(num: Long): String {
     return NumberFormat.getNumberInstance(Locale.US).format(num)

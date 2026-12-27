@@ -96,6 +96,7 @@ data class FeatheredUiState(
     val selectedVideoPostId: Long? = null,
     val sponsoredFeedAds: List<SponsoredFeedAd> = emptyList(),
     val isFeedAdsLoading: Boolean = false,
+    val isMyAdsLoading: Boolean = false,
     val userProfilePosts: Map<Long, List<Post>> = emptyMap(),
     val isProfilePostsLoading: Boolean = false,
     val userProfileFollowerIds: Map<Long, List<Long>> = emptyMap(),
@@ -194,77 +195,8 @@ data class FeatheredUiState(
     val activeGroupId: Long? = null,
     val groupMembersOverrides: Map<Long, Map<Long, String>> = emptyMap(), // groupId -> (userId -> role)
     val groupPostingDisabledOverrides: Map<Long, Set<Long>> = emptyMap(), // groupId -> Set<userId>
-    // Ads Manager state
-    val adCampaigns: List<AdCampaign> = listOf(
-        AdCampaign(
-            id = 1L,
-            name = "Summer Safari Adventure 2026",
-            type = "image",
-            status = "active",
-            mediaUrl = "https://images.unsplash.com/photo-1516426122078-c23e76319801?w=800",
-            mediaUrls = listOf(
-                "https://images.unsplash.com/photo-1516426122078-c23e76319801?w=800",
-                "https://images.unsplash.com/photo-1547471080-7cc2caa01a7e?w=800"
-            ),
-            description = "Experience the majestic Serengeti migration and Ngorongoro Crater! Book early and enjoy 20% off all luxury tented lodge packages. 🦁🌿",
-            cta = "Book Now",
-            link = "https://tanzaniasafari.example.com",
-            phone = "+255 754 112 233",
-            email = "safari@example.com",
-            location = "Tanzania & East Africa",
-            budget = 15,
-            days = 14,
-            startDate = "2026-03-01",
-            endDate = "2026-03-15",
-            impressions = 14200,
-            views = 9850,
-            clicks = 680,
-            postId = 1L
-        ),
-        AdCampaign(
-            id = 2L,
-            name = "Authentic Kitenge Bomber Jackets",
-            type = "image",
-            status = "active",
-            mediaUrl = "https://images.unsplash.com/photo-1551028719-00167b16eac5?w=800",
-            mediaUrls = listOf("https://images.unsplash.com/photo-1551028719-00167b16eac5?w=800"),
-            description = "Handmade artisan Kitenge bomber jackets now available with free delivery across Dar es Salaam. Unisex sizes S to XXL! 🎨🔥",
-            cta = "Shop Now",
-            link = "https://kitengefashion.example.com",
-            phone = "+255 682 998 877",
-            email = "orders@kitengefashion.com",
-            location = "Dar es Salaam, Tanzania",
-            budget = 10,
-            days = 7,
-            startDate = "2026-03-05",
-            endDate = "2026-03-12",
-            impressions = 8940,
-            views = 6200,
-            clicks = 412,
-            postId = 2L
-        ),
-        AdCampaign(
-            id = 3L,
-            name = "Kilimanjaro Summit Expedition",
-            type = "video",
-            status = "paused",
-            mediaUrl = "https://images.unsplash.com/photo-1589556264800-08ae9e129a8c?w=800",
-            mediaUrls = listOf("https://images.unsplash.com/photo-1589556264800-08ae9e129a8c?w=800"),
-            description = "Conquer the roof of Africa with certified guides and full safety equipment. Machame and Lemosho route expeditions departing every week.",
-            cta = "Learn More",
-            link = "https://kilimanjaroclimb.example.com",
-            phone = "+255 712 345 678",
-            location = "Global",
-            budget = 25,
-            days = 21,
-            startDate = "2026-02-10",
-            endDate = "2026-03-03",
-            impressions = 24600,
-            views = 18400,
-            clicks = 980,
-            postId = 3L
-        )
-    ),
+    // Ads Manager state (always backed by live GET /api/ads/my)
+    val adCampaigns: List<AdCampaign> = emptyList(),
     val activeAdCampaignToBoostPost: Post? = null,
     // Authentication State
     val isLoggedIn: Boolean = false,
@@ -492,9 +424,6 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         FeedDiskCache.init(context)
         LinkPreviewService.init(context)
         BackgroundsApiService.initCache(context)
-        launchSafe {
-            BackgroundsApiService.fetchBackgrounds(context)
-        }
         val activeUserIdForSaved = if (savedUser != null && savedUser.id > 0L) savedUser.id else 0L
         loadSavedPostsForUser(activeUserIdForSaved)
 
@@ -742,11 +671,18 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun fetchMyAds() {
         val currentUserId = _uiState.value.currentUser.id
-        if (currentUserId <= 0L || _uiState.value.isGuest) return
+        if (currentUserId <= 0L || _uiState.value.isGuest) {
+            _uiState.update { it.copy(adCampaigns = emptyList(), isMyAdsLoading = false) }
+            return
+        }
         launchSafe {
-            val liveCampaigns = AdsApiService.fetchMyAds(currentUserId)
-            if (liveCampaigns.isNotEmpty()) {
-                _uiState.update { it.copy(adCampaigns = liveCampaigns) }
+            _uiState.update { it.copy(isMyAdsLoading = true) }
+            val result = AdsApiService.fetchMyAdsDetailed(currentUserId)
+            _uiState.update { state ->
+                state.copy(
+                    adCampaigns = if (result.success) result.campaigns else state.adCampaigns,
+                    isMyAdsLoading = false
+                )
             }
         }
     }
@@ -4661,10 +4597,12 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             trimmed.equals("Started conversation", ignoreCase = true) ||
             trimmed.equals("null", ignoreCase = true)
         ) return ""
-        return if (com.unera.social.ui.components.ChatMessageUtils.isCallPreviewText(trimmed)) {
-            com.unera.social.ui.components.ChatMessageUtils.sanitizeCallMessageText(trimmed)
-        } else {
-            trimmed
+        return when {
+            com.unera.social.ui.components.ChatMessageUtils.isCallPreviewText(trimmed) ->
+                com.unera.social.ui.components.ChatMessageUtils.sanitizeCallMessageText(trimmed)
+            com.unera.social.ui.components.ChatMessageUtils.extractProductId(trimmed) != null ->
+                com.unera.social.ui.components.ChatMessageUtils.stripProductTag(trimmed).ifBlank { "MarketPoint product" }
+            else -> trimmed
         }
     }
 
@@ -4674,7 +4612,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             return com.unera.social.ui.components.ChatMessageUtils.sanitizeCallMessageText(msg.text)
                 .ifBlank { if (msg.isMissedCall) "Missed ${msg.callType} call" else "${msg.callType.replaceFirstChar { it.uppercase() }} call" }
         }
-        if (msg.text.isNotBlank()) return msg.text.trim()
+        if (msg.text.isNotBlank()) {
+            return com.unera.social.ui.components.ChatMessageUtils.stripProductTag(msg.text)
+                .ifBlank { "MarketPoint product" }
+        }
         if (msg.attachments.isNotEmpty()) {
             val att = msg.attachments.first()
             return when {
@@ -5059,7 +5000,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
         val nowIso = ChatTimestampFormatter.nowIsoUtc()
         val tempId = "temp_${System.currentTimeMillis()}"
-        val isCall = trimmed.contains("call", ignoreCase = true)
+        val isCall = com.unera.social.ui.components.ChatMessageUtils.isCallPreviewText(trimmed)
         val optimisticMsg = ChatMessage(
             id = tempId,
             senderId = uid,
@@ -5073,8 +5014,8 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
             attachments = attachments,
             parentMessageId = replyToId?.toString(),
             isCallMessage = isCall,
-            callType = if (trimmed.contains("video", ignoreCase = true)) "video" else "voice",
-            isMissedCall = trimmed.contains("missed", ignoreCase = true)
+            callType = if (isCall && trimmed.contains("video", ignoreCase = true)) "video" else "voice",
+            isMissedCall = isCall && trimmed.contains("missed", ignoreCase = true)
         )
 
         // Optimistic UI update
@@ -5085,7 +5026,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     val preview = if (hideCallerMissedPreview) {
                         latestVisiblePreview(c.messages).ifBlank { sanitizeConversationPreview(c.lastMessage) }
                     } else if (trimmed.isNotBlank()) {
-                        trimmed
+                        sanitizeConversationPreview(trimmed)
                     } else if (attachments.isNotEmpty()) {
                         "📎 ${attachments[0].filename}"
                     } else ""
@@ -5131,7 +5072,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { state ->
                     val updated = state.conversations.map { c ->
                         if (c.id == targetConvId || (recipientId > 0L && c.participant.id == recipientId)) {
-                            val replaced = c.messages.map { if (it.id == tempId) finalServerMsg else it }
+                            val replaced = mergeMessages(
+                                c.messages.filterNot { it.id == tempId },
+                                listOf(finalServerMsg)
+                            )
                             MessagesCache.setCachedMessages(context, uid, recipientId, replaced)
                             c.copy(messages = replaced)
                         } else c
@@ -5827,8 +5771,10 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                                 isLoadingMoreNotifications = false
                             )
                         } else {
+                            val combined = state.notifications + newItems
+                            SmartNavigationCache.cacheNotifications(curUid, combined)
                             state.copy(
-                                notifications = state.notifications + newItems,
+                                notifications = combined,
                                 hasMoreNotifications = liveNotifs.size >= 5,
                                 isLoadingMoreNotifications = false
                             )
@@ -5846,7 +5792,6 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 e.printStackTrace()
                 _uiState.update {
                     it.copy(
-                        hasMoreNotifications = false,
                         isLoadingMoreNotifications = false
                     )
                 }
@@ -7263,6 +7208,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openProductById(pid: Long) {
+        if (pid <= 0L) return
         val existing = _uiState.value.products.find { it.id == pid }
             ?: SmartNavigationCache.getProduct(pid)?.data
         if (existing != null) {
@@ -7277,10 +7223,22 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                     prod
                 },
                 onCommit = { prod ->
-                    SmartNavigationCache.cacheProduct(prod)
-                    _uiState.update { state ->
-                        val updated = if (state.products.any { it.id == prod.id }) state.products else listOf(prod) + state.products
-                        state.copy(products = updated, selectedProductForDetail = prod)
+                    val state = _uiState.value
+                    val resolvedProd = resolveProductSeller(
+                        prod,
+                        state.users + state.peopleYouMayKnow + listOfNotNull(state.currentUser.takeIf { it.id > 0L })
+                    )
+                    SmartNavigationCache.cacheProduct(resolvedProd)
+                    _uiState.update { cur ->
+                        val updated = if (cur.products.any { it.id == resolvedProd.id }) cur.products else listOf(resolvedProd) + cur.products
+                        cur.copy(products = updated)
+                    }
+                    setSelectedProductForDetail(resolvedProd)
+                },
+                onUnavailableOrError = {
+                    val ctx = getApplication<Application>().applicationContext
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(ctx, "Product is no longer available", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
             )
@@ -9272,38 +9230,77 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun pauseAdCampaign(id: Long) {
         val currentUserId = _uiState.value.currentUser.id
+        if (currentUserId <= 0L || _uiState.value.isGuest) return
+        val previous = _uiState.value.adCampaigns
         _uiState.update { state ->
             val updated = state.adCampaigns.map {
                 if (it.id == id) it.copy(status = "paused") else it
             }
             state.copy(adCampaigns = updated)
         }
-        viewModelScope.launch {
-            AdsApiService.pauseOrResumeCampaign(id, "pause", currentUserId)
+        launchSafe {
+            val result = AdsApiService.pauseOrResumeCampaign(id, "pause", currentUserId)
+            if (result.success) {
+                fetchMyAds()
+                refreshFeedAds()
+            } else {
+                _uiState.update { it.copy(adCampaigns = previous) }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to pause campaign",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
     fun resumeAdCampaign(id: Long) {
         val currentUserId = _uiState.value.currentUser.id
+        if (currentUserId <= 0L || _uiState.value.isGuest) return
+        val previous = _uiState.value.adCampaigns
         _uiState.update { state ->
             val updated = state.adCampaigns.map {
                 if (it.id == id) it.copy(status = "active") else it
             }
             state.copy(adCampaigns = updated)
         }
-        viewModelScope.launch {
-            AdsApiService.pauseOrResumeCampaign(id, "resume", currentUserId)
+        launchSafe {
+            val result = AdsApiService.pauseOrResumeCampaign(id, "resume", currentUserId)
+            if (result.success) {
+                fetchMyAds()
+                refreshFeedAds()
+            } else {
+                _uiState.update { it.copy(adCampaigns = previous) }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to resume campaign",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
     fun deleteAdCampaign(id: Long) {
         val currentUserId = _uiState.value.currentUser.id
+        if (currentUserId <= 0L || _uiState.value.isGuest) return
+        val previous = _uiState.value.adCampaigns
         _uiState.update { state ->
             val updated = state.adCampaigns.filter { it.id != id }
             state.copy(adCampaigns = updated)
         }
-        viewModelScope.launch {
-            AdsApiService.deleteCampaign(id, currentUserId)
+        launchSafe {
+            val result = AdsApiService.deleteCampaign(id, currentUserId)
+            if (result.success) {
+                fetchMyAds()
+                refreshFeedAds()
+            } else {
+                _uiState.update { it.copy(adCampaigns = previous) }
+                Toast.makeText(
+                    getApplication(),
+                    result.error ?: "Failed to delete campaign",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -9320,64 +9317,86 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
         cta: String,
         location: String,
         budget: Int,
-        days: Int
+        days: Int,
+        onResult: ((Boolean, String?) -> Unit)? = null
     ) {
         val currentUserId = _uiState.value.currentUser.id
-        val tempId = System.currentTimeMillis()
-        val startLocalDate = try { java.time.LocalDate.now() } catch (_: Exception) { null }
-        val startDateStr = startLocalDate?.toString() ?: "2026-03-11"
-        val endDateStr = startLocalDate?.plusDays(days.toLong().coerceAtLeast(1L))?.toString() ?: "2026-03-18"
-        val newCampaign = AdCampaign(
-            id = tempId,
-            name = name.ifBlank { "Campaign #${tempId % 1000}" },
-            type = type,
-            status = "active",
-            mediaUrl = mediaUrl,
-            mediaUrls = mediaUrls,
-            description = description,
-            cta = cta,
-            link = link,
-            phone = phone,
-            email = email,
-            location = location.ifBlank { "Global" },
-            budget = budget,
-            days = days,
-            startDate = startDateStr,
-            endDate = endDateStr,
-            impressions = 0,
-            views = 0,
-            clicks = 0,
-            postId = postId
-        )
-        _uiState.update { state ->
-            state.copy(
-                adCampaigns = listOf(newCampaign) + state.adCampaigns,
-                activeAdCampaignToBoostPost = null
-            )
+        if (currentUserId <= 0L || _uiState.value.isGuest) {
+            Toast.makeText(getApplication(), "Sign in to promote posts", Toast.LENGTH_SHORT).show()
+            onResult?.invoke(false, "Sign in to promote posts")
+            return
         }
-        viewModelScope.launch {
-            val (success, created) = AdsApiService.createCampaign(
+        if (postId == null || postId <= 0L) {
+            Toast.makeText(getApplication(), "Please select a post to boost", Toast.LENGTH_SHORT).show()
+            onResult?.invoke(false, "Please select a post to boost")
+            return
+        }
+        launchSafe {
+            val result = AdsApiService.createCampaign(
                 userId = currentUserId,
                 postId = postId,
                 name = name,
-                type = type,
-                mediaUrl = mediaUrl,
-                mediaUrls = mediaUrls,
-                description = description,
                 link = link,
                 phone = phone,
                 email = email,
                 cta = cta,
                 location = location,
                 budget = budget,
-                days = days
+                days = days.coerceAtLeast(1)
             )
-            if (success && created != null) {
-                _uiState.update { state ->
-                    val updated = state.adCampaigns.map { if (it.id == tempId) created else it }
-                    state.copy(adCampaigns = updated)
-                }
+            if (result.success) {
+                result.campaign?.let { created ->
+                    _uiState.update { state ->
+                        state.copy(
+                            adCampaigns = listOf(created) + state.adCampaigns.filter { it.id != created.id },
+                            activeAdCampaignToBoostPost = null
+                        )
+                    }
+                } ?: _uiState.update { it.copy(activeAdCampaignToBoostPost = null) }
+                fetchMyAds()
+                refreshFeedAds()
+                onResult?.invoke(true, result.message ?: "Campaign created successfully")
+            } else {
+                val msg = result.error ?: "Failed to create campaign"
+                Toast.makeText(getApplication(), msg, Toast.LENGTH_SHORT).show()
+                onResult?.invoke(false, msg)
             }
+        }
+    }
+
+    /**
+     * Records a deduplicated ad impression via POST /api/ads/impression (also increments views on backend).
+     */
+    fun trackAdImpression(adId: Long, surface: String = "feed") {
+        if (adId <= 0L) return
+        if (!com.unera.social.ui.components.AdSessionTracker.shouldRecordImpression(surface, adId)) return
+        val uid = if (_uiState.value.isGuest) null else _uiState.value.currentUser.id.takeIf { it > 0L }
+        launchSafe {
+            AdsApiService.recordImpression(adId, uid)
+        }
+    }
+
+    /**
+     * Records a deliberate ad view via POST /api/ads/view (ONLY for video playback or media inspection,
+     * never simultaneously with impression on card mount).
+     */
+    fun trackAdView(adId: Long, surface: String = "video") {
+        if (adId <= 0L) return
+        if (!com.unera.social.ui.components.AdSessionTracker.shouldRecordView(surface, adId)) return
+        val uid = if (_uiState.value.isGuest) null else _uiState.value.currentUser.id.takeIf { it > 0L }
+        launchSafe {
+            AdsApiService.recordView(adId, uid)
+        }
+    }
+
+    /**
+     * Records an ad click via POST /api/ads/click whenever a user taps a CTA or sponsored media.
+     */
+    fun trackAdClick(adId: Long) {
+        if (adId <= 0L) return
+        val uid = if (_uiState.value.isGuest) null else _uiState.value.currentUser.id.takeIf { it > 0L }
+        launchSafe {
+            AdsApiService.recordClick(adId, uid)
         }
     }
 
@@ -9392,6 +9411,7 @@ class FeatheredViewModel(application: Application) : AndroidViewModel(applicatio
                 currentScreen = Screen.ADS_MANAGER
             )
         }
+        fetchMyAds()
     }
 
     // ==========================================

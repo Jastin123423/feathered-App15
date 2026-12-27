@@ -208,21 +208,48 @@ fun MessagesScreen(
         followingUsers.filter { it.id != currentUser.id }.take(8)
     }
 
-    // Pagination: initial 10 chats, then infinite scroll loading the next 10
-    var visibleChatCount by remember { mutableIntStateOf(10) }
+    // Pagination: initial 10 chats, then smooth infinite scroll loading 10 more as user scrolls
+    val initialChatsPageSize = 10
+    val chatsPageStep = 10
+    var visibleChatCount by remember(query) { mutableIntStateOf(initialChatsPageSize) }
     val conversationsListState = rememberRestoredLazyListState(key = "MESSAGES_LIST")
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val total = filteredConversations.size
-            val lastVisible = conversationsListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= visibleChatCount - 1 && visibleChatCount < total
+    val hasMoreChats = visibleChatCount < filteredConversations.size
+    val currentFilteredChatCount by rememberUpdatedState(filteredConversations.size)
+    val currentHasMoreChats by rememberUpdatedState(hasMoreChats)
+
+    val loadNextChatBatch: () -> Unit = remember {
+        {
+            if (currentHasMoreChats) {
+                visibleChatCount = (visibleChatCount + chatsPageStep).coerceAtMost(currentFilteredChatCount)
+            }
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore) {
-            visibleChatCount = (visibleChatCount + 10).coerceAtMost(filteredConversations.size)
+    LaunchedEffect(conversationsListState) {
+        snapshotFlow {
+            val info = conversationsListState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            if (totalItems > 0 && lastVisible >= (totalItems - 3).coerceAtLeast(0)) {
+                loadNextChatBatch()
+            }
+        }
+    }
+
+    val chatsBottomPullNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < -12f) {
+                    loadNextChatBatch()
+                }
+                return Offset.Zero
+            }
         }
     }
 
@@ -457,8 +484,11 @@ fun MessagesScreen(
             LazyColumn(
                 state = conversationsListState,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("conversations_list")
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .nestedScroll(chatsBottomPullNestedScroll)
+                    .testTag("conversations_list"),
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 items(paginatedConversations, key = { it.id }) { conv ->
                     ConversationItem(
@@ -467,12 +497,16 @@ fun MessagesScreen(
                     )
                 }
 
-                if (visibleChatCount < filteredConversations.size) {
-                    item {
+                if (hasMoreChats) {
+                    item(key = "chats_loading_footer") {
+                        LaunchedEffect(paginatedConversations.size, filteredConversations.size) {
+                            loadNextChatBatch()
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(16.dp)
+                                .testTag("chats_infinite_scroll_loader"),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(
@@ -615,9 +649,12 @@ fun ConversationItem(
 
             val latestMessageText = remember(conversation.lastMessage, conversation.messages) {
                 val raw = conversation.lastMessage.trim()
-                val cleanedRaw = if (ChatMessageUtils.isCallPreviewText(raw)) {
-                    ChatMessageUtils.sanitizeCallMessageText(raw)
-                } else raw
+                val cleanedRaw = when {
+                    ChatMessageUtils.isCallPreviewText(raw) -> ChatMessageUtils.sanitizeCallMessageText(raw)
+                    ChatMessageUtils.extractProductId(raw) != null -> ChatMessageUtils.stripProductTag(raw)
+                        .ifBlank { "MarketPoint product" }
+                    else -> raw
+                }
                 val lastRawMsg = conversation.messages.lastOrNull()
                 val isHiddenCallerMissedPreview = lastRawMsg != null &&
                     !ChatMessageUtils.shouldDisplayChatMessage(lastRawMsg) &&
@@ -636,7 +673,8 @@ fun ConversationItem(
                         lastMsg == null -> ""
                         lastMsg.isCallMessage -> ChatMessageUtils.sanitizeCallMessageText(lastMsg.text)
                             .ifBlank { if (lastMsg.isMissedCall) "Missed ${lastMsg.callType} call" else "${lastMsg.callType.replaceFirstChar { it.uppercase() }} call" }
-                        lastMsg.text.isNotBlank() -> lastMsg.text.trim()
+                        lastMsg.text.isNotBlank() -> ChatMessageUtils.stripProductTag(lastMsg.text)
+                            .ifBlank { "MarketPoint product" }
                         lastMsg.attachments.isNotEmpty() -> {
                             val att = lastMsg.attachments.first()
                             when {

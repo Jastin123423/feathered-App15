@@ -79,45 +79,10 @@ object VideosApiService {
 
     /**
      * 1. GET /api/ads/feeds
-     * Direct fetch for sponsored ads to mix into the video stream.
+     * Delegates to AdsApiService so stringified media_urls/media_types and contact fields
+     * are parsed consistently across Feeds, Reels, and Stories.
      */
-    suspend fun fetchFeedAds(): List<SponsoredFeedAd> = withContext(Dispatchers.IO) {
-        val adsList = mutableListOf<SponsoredFeedAd>()
-        try {
-            val url = URL("$BASE_URL/api/ads/feeds")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-
-            if (conn.responseCode in 200..299) {
-                val responseText = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }.trim()
-                if (responseText.startsWith("{")) {
-                    val root = JSONObject(responseText)
-                    val arr = root.optJSONArray("ads") ?: root.optJSONArray("data")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            parseFeedAd(obj)?.let { adsList.add(it) }
-                        }
-                    }
-                } else if (responseText.startsWith("[")) {
-                    val arr = JSONArray(responseText)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        parseFeedAd(obj)?.let { adsList.add(it) }
-                    }
-                }
-            }
-            conn.disconnect()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        adsList
-    }
+    suspend fun fetchFeedAds(): List<SponsoredFeedAd> = AdsApiService.fetchFeedAds()
 
     /**
      * 2. POST /api/posts/{id}/react

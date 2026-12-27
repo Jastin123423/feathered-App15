@@ -122,11 +122,16 @@ fun CreatePostModal(
     val coroutineScope = rememberCoroutineScope()
     val remoteBackgrounds by BackgroundsApiService.backgrounds.collectAsState()
     val isLoadingRemoteBgs by BackgroundsApiService.isLoading.collectAsState()
+    val isLoadingMoreRemoteBgs by BackgroundsApiService.isLoadingMoreBatch.collectAsState()
     val remoteBgError by BackgroundsApiService.errorMessage.collectAsState()
 
+    // Hydrate local AI background metadata cache only (0 KB network until user taps AI Backgrounds)
     LaunchedEffect(Unit) {
-        BackgroundsApiService.fetchBackgrounds(context, forceRefresh = true)
+        BackgroundsApiService.initCache(context)
     }
+    var aiBgRotationStep by remember { mutableIntStateOf(BackgroundsApiService.advanceRotationStep(context)) }
+    var aiBgSessionSeenIds by remember { mutableStateOf(BackgroundsApiService.getSeenThumbnailIds(context)) }
+    var aiBgVisibleCount by remember { mutableIntStateOf(BackgroundsApiService.AI_BG_BATCH_SIZE) }
 
     var view by remember { mutableStateOf(CreatePostView.MAIN) }
     var content by remember { mutableStateOf("") }
@@ -927,35 +932,7 @@ fun CreatePostModal(
                                             )
                                         }
 
-                                        // Top badge: background label
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(Color.Black.copy(alpha = 0.65f))
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            ) {
-                                                val badgeLabel = when {
-                                                    currentRemote != null -> "${if (currentRemote.isAnimated) "✨" else "🖼️"} ${currentRemote.name}"
-                                                    currentBg != null -> "${currentBg.iconEmoji} ${currentBg.label}".trim()
-                                                    else -> ""
-                                                }
-                                                Text(
-                                                    text = badgeLabel,
-                                                    color = Color.White,
-                                                    fontSize = 11.sp,
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-
-                                        // Clear background button
+                                        // Clear background button (top-left filename overlay intentionally removed so only clean background is shown)
                                         IconButton(
                                             onClick = {
                                                 activeBackground = null
@@ -1521,8 +1498,9 @@ fun CreatePostModal(
                                                         .clickable {
                                                             activeCategory = cat
                                                             if (cat == AnimatedBgCategory.REALITY && !isLoadingRemoteBgs) {
+                                                                aiBgVisibleCount = BackgroundsApiService.AI_BG_BATCH_SIZE
                                                                 coroutineScope.launch {
-                                                                    BackgroundsApiService.fetchBackgrounds(context, forceRefresh = true)
+                                                                    BackgroundsApiService.ensureInitialFiveLoaded(context)
                                                                 }
                                                             }
                                                         }
@@ -1551,6 +1529,66 @@ fun CreatePostModal(
                                                 if (cats.isNotEmpty()) listOf("All") + cats else listOf("All")
                                             }
 
+                                            val aiGalleryState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+                                            val filteredRemoteBackgrounds = remember(remoteBackgrounds, activeRealitySubCategory) {
+                                                if (activeRealitySubCategory == "All") remoteBackgrounds
+                                                else remoteBackgrounds.filter { it.normalizedSubCategory().equals(activeRealitySubCategory, ignoreCase = true) }
+                                            }
+
+                                            val rotatedAiBackgrounds = remember(
+                                                filteredRemoteBackgrounds,
+                                                aiBgSessionSeenIds,
+                                                aiBgRotationStep
+                                            ) {
+                                                BackgroundsApiService.buildRotatedOrder(
+                                                    items = filteredRemoteBackgrounds,
+                                                    seenIds = aiBgSessionSeenIds,
+                                                    rotationStep = aiBgRotationStep
+                                                )
+                                            }
+
+                                            // Strictly slice ONLY aiBgVisibleCount items (starts at 5, grows +5 on scroll/tap)
+                                            // Items not yet in this slice do not exist in LazyRow -> guaranteed 0 KB unseen thumbnails!
+                                            val displayedAiSlots = remember(rotatedAiBackgrounds, aiBgVisibleCount) {
+                                                BackgroundsApiService.sliceInfiniteBatch(
+                                                    rotatedPool = rotatedAiBackgrounds,
+                                                    startIndex = 0,
+                                                    batchSize = aiBgVisibleCount
+                                                )
+                                            }
+
+                                            val requestNextFiveAiBackgrounds: () -> Unit = {
+                                                if (!isLoadingMoreRemoteBgs) {
+                                                    coroutineScope.launch {
+                                                        BackgroundsApiService.fetchNextBatchOfFive(context)
+                                                        aiBgVisibleCount += BackgroundsApiService.AI_BG_BATCH_SIZE
+                                                    }
+                                                }
+                                            }
+
+                                            val currentRotatedAiPool by rememberUpdatedState(rotatedAiBackgrounds)
+                                            val currentIsLoadingMoreAi by rememberUpdatedState(isLoadingMoreRemoteBgs)
+
+                                            // Infinite scroll trigger: ONLY fires after the user actually scrolls to the end
+                                            // of the current group of 5 (never auto-fetches unseen items on initial render).
+                                            LaunchedEffect(aiGalleryState, activeRealitySubCategory, aiBgRotationStep) {
+                                                snapshotFlow {
+                                                    val info = aiGalleryState.layoutInfo
+                                                    val total = info.totalItemsCount
+                                                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                                    val userScrolled = aiGalleryState.firstVisibleItemIndex > 0 ||
+                                                        aiGalleryState.firstVisibleItemScrollOffset > 0 ||
+                                                        aiGalleryState.isScrollInProgress
+                                                    Triple(userScrolled, lastVisible, total)
+                                                }.collect { (userScrolled, lastVisible, total) ->
+                                                    if (userScrolled && total > 1 && lastVisible >= total - 1 && !currentIsLoadingMoreAi && currentRotatedAiPool.isNotEmpty()) {
+                                                        BackgroundsApiService.fetchNextBatchOfFive(context)
+                                                        aiBgVisibleCount += BackgroundsApiService.AI_BG_BATCH_SIZE
+                                                    }
+                                                }
+                                            }
+
                                             LazyRow(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1565,9 +1603,13 @@ fun CreatePostModal(
                                                             .clip(RoundedCornerShape(12.dp))
                                                             .background(AppColors.bgCard)
                                                             .border(1.dp, AppColors.borderStrong, RoundedCornerShape(12.dp))
-                                                            .clickable(enabled = !isLoadingRemoteBgs) {
+                                                            .clickable(enabled = !isLoadingRemoteBgs && !isLoadingMoreRemoteBgs) {
+                                                                aiBgSessionSeenIds = BackgroundsApiService.getSeenThumbnailIds(context)
+                                                                aiBgRotationStep = BackgroundsApiService.advanceRotationStep(context)
+                                                                aiBgVisibleCount = BackgroundsApiService.AI_BG_BATCH_SIZE
                                                                 coroutineScope.launch {
-                                                                    BackgroundsApiService.fetchBackgrounds(context, forceRefresh = true)
+                                                                    aiGalleryState.scrollToItem(0)
+                                                                    BackgroundsApiService.ensureInitialFiveLoaded(context, forceCheckServer = true)
                                                                 }
                                                             }
                                                             .padding(horizontal = 8.dp, vertical = 5.dp)
@@ -1586,13 +1628,13 @@ fun CreatePostModal(
                                                             } else {
                                                                 Icon(
                                                                     imageVector = Icons.Default.Refresh,
-                                                                    contentDescription = "Refresh Reality backgrounds",
+                                                                    contentDescription = "Rotate AI Backgrounds",
                                                                     tint = AppColors.primaryBlue,
                                                                     modifier = Modifier.size(13.dp)
                                                                 )
                                                             }
                                                             Text(
-                                                                text = "Sync",
+                                                                text = "Rotate",
                                                                 fontSize = 11.sp,
                                                                 fontFamily = InterFontFamily,
                                                                 fontWeight = FontWeight.Medium,
@@ -1613,7 +1655,11 @@ fun CreatePostModal(
                                                                 if (isSubSelected) AppColors.primaryBlue else AppColors.border,
                                                                 RoundedCornerShape(12.dp)
                                                             )
-                                                            .clickable { activeRealitySubCategory = sub }
+                                                            .clickable {
+                                                                activeRealitySubCategory = sub
+                                                                aiBgVisibleCount = BackgroundsApiService.AI_BG_BATCH_SIZE
+                                                                coroutineScope.launch { aiGalleryState.scrollToItem(0) }
+                                                            }
                                                             .padding(horizontal = 9.dp, vertical = 5.dp)
                                                             .testTag("reality_subcat_${sub.lowercase()}")
                                                     ) {
@@ -1628,12 +1674,8 @@ fun CreatePostModal(
                                                 }
                                             }
 
-                                            val filteredRemoteBackgrounds = remember(remoteBackgrounds, activeRealitySubCategory) {
-                                                if (activeRealitySubCategory == "All") remoteBackgrounds
-                                                else remoteBackgrounds.filter { it.normalizedSubCategory().equals(activeRealitySubCategory, ignoreCase = true) }
-                                            }
-
                                             LazyRow(
+                                                state = aiGalleryState,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -1645,7 +1687,7 @@ fun CreatePostModal(
                                                     val isNoneSelected = !hasActiveBackground
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(54.dp)
+                                                            .size(64.dp)
                                                             .clip(RoundedCornerShape(10.dp))
                                                             .background(AppColors.bgCard)
                                                             .border(if (isNoneSelected) 2.dp else 1.dp, if (isNoneSelected) AppColors.primaryBlue else AppColors.borderStrong, RoundedCornerShape(10.dp))
@@ -1663,11 +1705,11 @@ fun CreatePostModal(
                                                     }
                                                 }
 
-                                                if (isLoadingRemoteBgs && filteredRemoteBackgrounds.isEmpty()) {
+                                                if (isLoadingRemoteBgs && displayedAiSlots.isEmpty()) {
                                                     item(key = "reality_loading") {
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(54.dp)
+                                                                .size(64.dp)
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .background(AppColors.bgChip),
                                                             contentAlignment = Alignment.Center
@@ -1679,17 +1721,17 @@ fun CreatePostModal(
                                                             )
                                                         }
                                                     }
-                                                } else if (filteredRemoteBackgrounds.isEmpty()) {
+                                                } else if (displayedAiSlots.isEmpty()) {
                                                     item(key = "reality_retry") {
                                                         Box(
                                                             modifier = Modifier
-                                                                .height(54.dp)
+                                                                .height(64.dp)
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .background(AppColors.bgCard)
                                                                 .border(1.dp, AppColors.borderStrong, RoundedCornerShape(10.dp))
                                                                 .clickable {
                                                                     coroutineScope.launch {
-                                                                        BackgroundsApiService.fetchBackgrounds(context, forceRefresh = true)
+                                                                        BackgroundsApiService.ensureInitialFiveLoaded(context, forceCheckServer = true)
                                                                     }
                                                                 }
                                                                 .padding(horizontal = 12.dp)
@@ -1710,11 +1752,16 @@ fun CreatePostModal(
                                                         }
                                                     }
                                                 } else {
-                                                    items(filteredRemoteBackgrounds, key = { "remote_${it.id}" }) { bg ->
+                                                    items(displayedAiSlots, key = { it.slotKey }) { slot ->
+                                                        val bg = slot.background
                                                         val isSelected = activeRemoteBackground?.id == bg.id
+                                                        // Record seen ONLY when this thumbnail actually composes on screen
+                                                        LaunchedEffect(slot.slotKey) {
+                                                            BackgroundsApiService.markThumbnailSeen(context, bg.id)
+                                                        }
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(54.dp)
+                                                                .size(64.dp)
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .border(
                                                                     if (isSelected) 2.5.dp else 1.dp,
@@ -1729,7 +1776,7 @@ fun CreatePostModal(
                                                                 .testTag("reality_bg_item_${bg.id}"),
                                                             contentAlignment = Alignment.Center
                                                         ) {
-                                                            // Data saver: render strictly thumbnail_url (0 KB full feed image downloaded until clicked)
+                                                            // Strict 0 KB full-background guarantee: render thumbnail_url only until clicked
                                                             RemoteImageBackgroundLayer(
                                                                 background = bg,
                                                                 modifier = Modifier.matchParentSize(),
@@ -1746,6 +1793,46 @@ fun CreatePostModal(
                                                                         .background(Color(0xFF38BDF8))
                                                                         .border(1.dp, Color.White, CircleShape)
                                                                 )
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Infinite +5 tile at the end of every 5 backgrounds
+                                                    item(key = "ai_bg_more_five") {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(64.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(AppColors.bgCard)
+                                                                .border(1.dp, AppColors.borderStrong, RoundedCornerShape(10.dp))
+                                                                .clickable(enabled = !isLoadingMoreRemoteBgs) {
+                                                                    requestNextFiveAiBackgrounds()
+                                                                }
+                                                                .testTag("ai_bg_load_more_five"),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            if (isLoadingMoreRemoteBgs) {
+                                                                CircularProgressIndicator(
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    strokeWidth = 2.dp,
+                                                                    color = AppColors.primaryBlue
+                                                                )
+                                                            } else {
+                                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Add,
+                                                                        contentDescription = "Load 5 more AI Backgrounds",
+                                                                        tint = AppColors.primaryBlue,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "+5",
+                                                                        fontSize = 10.sp,
+                                                                        color = AppColors.primaryBlue,
+                                                                        fontFamily = InterFontFamily,
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }

@@ -45,6 +45,8 @@ fun AdsManagerScreen(
     currentUser: User,
     userPosts: List<Post>,
     initialPost: Post? = null,
+    isLoading: Boolean = false,
+    onRefresh: () -> Unit = {},
     onPauseCampaign: (Long) -> Unit,
     onResumeCampaign: (Long) -> Unit,
     onDeleteCampaign: (Long) -> Unit,
@@ -61,7 +63,8 @@ fun AdsManagerScreen(
         cta: String,
         location: String,
         budget: Int,
-        days: Int
+        days: Int,
+        onResult: (Boolean, String?) -> Unit
     ) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -70,6 +73,10 @@ fun AdsManagerScreen(
     var filter by remember { mutableStateOf("all") } // "all", "active", "paused", "completed"
     var campaignToDelete by remember { mutableStateOf<AdCampaign?>(null) }
     var selectedAnalyticsCampaign by remember { mutableStateOf<AdCampaign?>(null) }
+
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
 
     val filteredCampaigns = remember(campaigns, filter) {
         val base = campaigns.distinctBy { it.id }
@@ -87,11 +94,11 @@ fun AdsManagerScreen(
             userPosts = userPosts,
             initialPost = initialPost,
             onBack = { selectedTab = if (initialPost != null) "dashboard" else "campaigns" },
-            onSuccess = { selectedTab = "campaigns" },
-            onCreateCampaign = { postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days ->
-                onCreateCampaign(postId, name, type, mediaUrl, mediaUrls, desc, link, phone, email, cta, loc, budget, days)
+            onSuccess = {
+                onRefresh()
                 selectedTab = "campaigns"
             },
+            onCreateCampaign = onCreateCampaign,
             modifier = modifier
         )
         return
@@ -151,6 +158,37 @@ fun AdsManagerScreen(
                     )
                 }
 
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isLoading,
+                    modifier = Modifier.testTag("ads_manager_refresh_btn")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(AppColors.headerIconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                color = AppColors.headerIconTint,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh campaigns",
+                                tint = AppColors.headerIconTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
                 Button(
                     onClick = { selectedTab = "create" },
                     shape = RoundedCornerShape(10.dp),
@@ -158,7 +196,9 @@ fun AdsManagerScreen(
                         containerColor = if (AppColors.isLight) Color.White else AppColors.primaryBlue,
                         contentColor = if (AppColors.isLight) AppColors.primaryBlue else Color.White
                     ),
-                    modifier = Modifier.height(40.dp)
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("ads_manager_new_ad_btn")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -586,52 +626,67 @@ private fun AdCampaignCard(
                     }
                 }
 
-                // Actions: Analytics, Pause/Resume & Delete
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Actions: Analytics, Pause/Resume & Delete (48dp accessible touch targets)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = onViewAnalytics,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(AppColors.bgChip)
+                        modifier = Modifier.testTag("campaign_analytics_btn_${ad.id}")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TrendingUp,
-                            contentDescription = "Analytics",
-                            tint = analyticsAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.bgChip),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TrendingUp,
+                                contentDescription = "Analytics",
+                                tint = analyticsAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     IconButton(
                         onClick = onTogglePause,
-                        enabled = ad.status != "completed",
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(AppColors.bgChip)
+                        enabled = !ad.status.equals("completed", ignoreCase = true),
+                        modifier = Modifier.testTag("campaign_toggle_btn_${ad.id}")
                     ) {
-                        Icon(
-                            imageVector = if (ad.status == "active") Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (ad.status == "active") "Pause" else "Resume",
-                            tint = if (ad.status == "active") Color(0xFFF59E0B) else emeraldText,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.bgChip),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (ad.status.equals("active", ignoreCase = true)) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (ad.status.equals("active", ignoreCase = true)) "Pause" else "Resume",
+                                tint = if (ad.status.equals("active", ignoreCase = true)) Color(0xFFF59E0B) else emeraldText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
 
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(AppColors.bgChip)
+                        modifier = Modifier.testTag("campaign_delete_btn_${ad.id}")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete",
-                            tint = AppColors.dangerText,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppColors.bgChip),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete",
+                                tint = AppColors.dangerText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

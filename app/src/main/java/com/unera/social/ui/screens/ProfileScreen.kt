@@ -272,9 +272,11 @@ fun ProfileScreen(
     }
 
     if (showAnalyticsDashboard) {
+        val analyticsContext = androidx.compose.ui.platform.LocalContext.current
         AnalyticsDashboardScreen(
             currentUser = currentUser,
             userPosts = userPosts,
+            token = com.unera.social.data.UserSessionManager.getAuthToken(analyticsContext),
             onBack = { showAnalyticsDashboard = false }
         )
         return
