@@ -37,6 +37,8 @@ object OfflineLocalNotificationManager {
     const val ACTION_SHOW_OFFLINE_REMINDER = "com.unera.social.action.SHOW_OFFLINE_REMINDER"
     const val EXTRA_REMINDER_TYPE = "offline_reminder_type"
     const val EXTRA_NAV_TARGET = "offline_reminder_target"
+    const val EXTRA_IS_AWAY_REMINDER = "offline_is_away_reminder"
+    private const val AWAY_REMINDER_REQUEST_CODE = 9299
 
     // Brand blue matching FEATHERED's existing notification branding
     private const val FEATHERED_BRAND_BLUE = 0xFF1877F2.toInt()
@@ -109,6 +111,44 @@ object OfflineLocalNotificationManager {
     }
 
     /**
+     * Pure eligibility check for the 30-minute away-from-app reminder.
+     * Fires only when the user is NOT in the app, reminders are enabled, and cooldown has elapsed.
+     */
+    internal fun canDeliverAwayReminder(
+        isMasterEnabled: Boolean,
+        isAppInForeground: Boolean,
+        lastAwayShownMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (!isMasterEnabled) return false
+        if (isAppInForeground) return false
+        if (lastAwayShownMs > 0L &&
+            (nowMs - lastAwayShownMs) < OfflineNotificationPrefs.MIN_AWAY_REMINDER_COOLDOWN_MS
+        ) {
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Picks the next enabled "open the app" reminder type using a clean rotation
+     * (starting with NEW_POSTS: "New posts are waiting for you! Open feathered to engage with new posts.").
+     */
+    internal fun selectNextAwayReminderType(
+        rotationIndex: Int,
+        enabledTypes: Set<OfflineLocalNotificationType>
+    ): OfflineLocalNotificationType? {
+        val candidates = OfflineLocalNotificationType.SCHEDULED_REMINDERS
+        if (candidates.isEmpty() || enabledTypes.isEmpty()) return null
+        val start = ((rotationIndex % candidates.size) + candidates.size) % candidates.size
+        for (offset in candidates.indices) {
+            val candidate = candidates[(start + offset) % candidates.size]
+            if (candidate in enabledTypes) return candidate
+        }
+        return null
+    }
+
+    /**
      * Creates dedicated local notification channels on Android 8.0+ (API 26+).
      * Completely separate from existing FCM, Call, and Upload channels.
      */
@@ -168,8 +208,59 @@ object OfflineLocalNotificationManager {
     fun onAppOpened(context: Context) {
         val appCtx = context.applicationContext
         ensureNotificationChannels(appCtx)
+        // User is back inside feathered: cancel any pending 30-minute away reminder
+        cancelAwayReminder(appCtx)
         triggerWelcomeIfEligible(appCtx)
         syncAllReminderSchedules(appCtx, forceReschedule = false)
+    }
+
+    /**
+     * Called when the user leaves the app (goes to background / closes app).
+     * Schedules an "open feathered" engagement reminder to appear 30 minutes later
+     * if the user has not returned to the app.
+     */
+    fun onAppBackgrounded(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val appCtx = context.applicationContext
+        if (!OfflineNotificationPrefs.isMasterEnabled(appCtx)) {
+            cancelAwayReminder(appCtx)
+            return
+        }
+        val hasAnyEnabled = OfflineLocalNotificationType.SCHEDULED_REMINDERS.any {
+            OfflineNotificationPrefs.isTypeEnabled(appCtx, it)
+        }
+        if (!hasAnyEnabled) {
+            cancelAwayReminder(appCtx)
+            return
+        }
+        scheduleAwayReminder(
+            context = appCtx,
+            triggerAtMs = nowMs + OfflineNotificationPrefs.AWAY_REMINDER_DELAY_MS
+        )
+    }
+
+    fun scheduleAwayReminder(context: Context, triggerAtMs: Long) {
+        val appCtx = context.applicationContext
+        val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        OfflineNotificationPrefs.setAwayReminderNextTriggerMs(appCtx, triggerAtMs)
+        val pendingIntent = buildAwayReminderPendingIntent(appCtx)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            } else {
+                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "AlarmManager away reminder restricted: ${e.message}")
+        }
+    }
+
+    fun cancelAwayReminder(context: Context) {
+        val appCtx = context.applicationContext
+        val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val pendingIntent = buildAwayReminderPendingIntent(appCtx)
+        alarmManager?.cancel(pendingIntent)
+        pendingIntent.cancel()
+        OfflineNotificationPrefs.clearAwayReminderNextTrigger(appCtx)
     }
 
     /**
@@ -314,6 +405,7 @@ object OfflineLocalNotificationManager {
 
     fun cancelAllReminders(context: Context) {
         val appCtx = context.applicationContext
+        cancelAwayReminder(appCtx)
         OfflineLocalNotificationType.SCHEDULED_REMINDERS.forEach { cancelReminder(appCtx, it) }
         cancelDisplayedNotification(appCtx, OfflineLocalNotificationType.WELCOME)
     }
@@ -335,6 +427,33 @@ object OfflineLocalNotificationManager {
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
         val appCtx = context.applicationContext
+
+        // 1. Handle the 30-minute away-from-app "open feathered" reminder
+        if (intent?.getBooleanExtra(EXTRA_IS_AWAY_REMINDER, false) == true) {
+            val masterEnabled = OfflineNotificationPrefs.isMasterEnabled(appCtx)
+            val isInApp = AppForegroundState.isForeground.value
+            val lastAwayShown = OfflineNotificationPrefs.getAwayReminderLastShownMs(appCtx)
+            if (!canDeliverAwayReminder(masterEnabled, isInApp, lastAwayShown, nowMs)) {
+                OfflineNotificationPrefs.clearAwayReminderNextTrigger(appCtx)
+                return false
+            }
+            val enabledSet = OfflineLocalNotificationType.SCHEDULED_REMINDERS
+                .filter { OfflineNotificationPrefs.isTypeEnabled(appCtx, it) }
+                .toSet()
+            val selectedType = selectNextAwayReminderType(
+                rotationIndex = OfflineNotificationPrefs.getAwayRotationIndex(appCtx),
+                enabledTypes = enabledSet
+            ) ?: return false
+
+            if (!hasNotificationPermission(appCtx)) {
+                OfflineNotificationPrefs.clearAwayReminderNextTrigger(appCtx)
+                return false
+            }
+            OfflineNotificationPrefs.markAwayReminderShown(appCtx, selectedType, nowMs)
+            return postLocalNotification(appCtx, selectedType)
+        }
+
+        // 2. Handle regular staggered periodic reminders (only when user is NOT in the app)
         val typeKey = intent?.getStringExtra(EXTRA_REMINDER_TYPE)
         val type = OfflineLocalNotificationType.fromKey(typeKey) ?: return false
         if (type == OfflineLocalNotificationType.WELCOME) return false
@@ -347,9 +466,10 @@ object OfflineLocalNotificationManager {
 
         val lastForType = OfflineNotificationPrefs.getLastShownMs(appCtx, type)
         val lastAny = OfflineNotificationPrefs.getLastAnyScheduledReminderMs(appCtx)
-        val suppressedByActiveUse = shouldSuppressBecauseActive(
+        val isInApp = AppForegroundState.isForeground.value
+        val suppressedByActiveUse = isInApp || shouldSuppressBecauseActive(
             type = type,
-            isAppInForeground = AppForegroundState.isForeground.value,
+            isAppInForeground = isInApp,
             currentActiveFeature = activeFeature
         )
 
@@ -367,11 +487,11 @@ object OfflineLocalNotificationManager {
             delivered = postLocalNotification(appCtx, type)
         }
 
-        // Always schedule the next interval (or defer by 2h if suppressed due to global spacing/active use)
+        // Always schedule the next interval (or defer by 30m if user was actively in the app)
         val nextDelay = if (delivered) {
             type.intervalMs
         } else {
-            2L * 60L * 60L * 1000L
+            OfflineNotificationPrefs.AWAY_REMINDER_DELAY_MS
         }
         val nextTrigger = nowMs + nextDelay
         OfflineNotificationPrefs.setNextTriggerMs(appCtx, type, nextTrigger)
@@ -388,6 +508,11 @@ object OfflineLocalNotificationManager {
         val appCtx = context.applicationContext
         ensureNotificationChannels(appCtx)
         if (!OfflineNotificationPrefs.isMasterEnabled(appCtx)) return
+
+        val savedAwayTrigger = OfflineNotificationPrefs.getAwayReminderNextTriggerMs(appCtx)
+        if (savedAwayTrigger > nowMs + 60_000L) {
+            scheduleAwayReminder(appCtx, savedAwayTrigger)
+        }
 
         OfflineLocalNotificationType.SCHEDULED_REMINDERS.forEach { type ->
             if (OfflineNotificationPrefs.isTypeEnabled(appCtx, type)) {
@@ -433,11 +558,12 @@ object OfflineLocalNotificationManager {
         )
 
         val largeIcon = runCatching {
-            BitmapFactory.decodeResource(appCtx.resources, R.mipmap.ic_launcher)
+            BitmapFactory.decodeResource(appCtx.resources, R.drawable.app_icon)
+                ?: BitmapFactory.decodeResource(appCtx.resources, R.drawable.ic_feathered_splash_logo)
         }.getOrNull()
 
         val builder = NotificationCompat.Builder(appCtx, channelId)
-            .setSmallIcon(R.drawable.ic_feather_logo)
+            .setSmallIcon(R.mipmap.ic_launcher)
             .setColor(FEATHERED_BRAND_BLUE)
             .setContentTitle(type.title)
             .setContentText(type.message)
@@ -475,6 +601,19 @@ object OfflineLocalNotificationManager {
         return PendingIntent.getBroadcast(
             context,
             type.requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildAwayReminderPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, OfflineReminderReceiver::class.java).apply {
+            action = ACTION_SHOW_OFFLINE_REMINDER
+            putExtra(EXTRA_IS_AWAY_REMINDER, true)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            AWAY_REMINDER_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

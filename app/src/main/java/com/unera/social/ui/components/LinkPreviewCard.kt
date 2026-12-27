@@ -77,14 +77,25 @@ fun FacebookLinkPreviewCard(
         }
     }
 
+    val directUrlOpener = LocalDirectUrlOpener.current
     val previewImageUrl = remember(preview.image) {
-        preview.image?.takeIf {
-            LinkPreviewService.isSafePublicHttpUrl(it) && FeatheredMediaCache.isSafeImageUrl(it)
+        preview.image?.takeIf { raw ->
+            if (!LinkPreviewService.isSafePublicHttpUrl(raw)) return@takeIf false
+            val pathOnly = raw.lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+            !(pathOnly.endsWith(".mp4") || pathOnly.endsWith(".webm") ||
+                pathOnly.endsWith(".mov") || pathOnly.endsWith(".m3u8"))
+        }
+    }
+    val webIconFallbackUrl = remember(preview.url, preview.isFaviconOnly, previewImageUrl) {
+        if (preview.isFaviconOnly && !previewImageUrl.isNullOrBlank()) {
+            previewImageUrl
+        } else {
+            LinkPreviewService.buildRootFaviconUrl(preview.url)
         }
     }
 
     var heroImageFailed by remember(previewImageUrl) { mutableStateOf(false) }
-    var faviconFailed by remember(previewImageUrl) { mutableStateOf(false) }
+    var faviconFailed by remember(webIconFallbackUrl) { mutableStateOf(false) }
 
     val showLargeHeroImage = !previewImageUrl.isNullOrBlank() && !preview.isFaviconOnly && !heroImageFailed
 
@@ -92,13 +103,18 @@ fun FacebookLinkPreviewCard(
         if (onClick != null) {
             onClick()
         } else if (safeUrl != null) {
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (directUrlOpener != null) {
+                directUrlOpener(safeUrl)
+            } else {
+                try {
+                    val directUrl = LinkPreviewService.prepareDirectAnalyticsUrl(safeUrl)
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(directUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
                 }
-                context.startActivity(intent)
-            } catch (_: Exception) {
-                Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -127,12 +143,13 @@ fun FacebookLinkPreviewCard(
                             .heightIn(min = 160.dp, max = 260.dp)
                             .background(AppColors.bgCard)
                     ) {
-                        if (mediaTier != FeedMediaTier.NONE && previewImageUrl != null) {
-                            val request = remember(previewImageUrl, mediaTier) {
+                        val heroUrl = previewImageUrl
+                        if (mediaTier != FeedMediaTier.NONE && heroUrl != null) {
+                            val request = remember(heroUrl, mediaTier) {
                                 val maxDim = if (mediaTier == FeedMediaTier.THUMB_ONLY) 480 else 1080
                                 FeatheredMediaCache.buildFeedRequest(
                                     context = context,
-                                    feedUrl = previewImageUrl,
+                                    feedUrl = heroUrl,
                                     thumbUrl = null,
                                     maxDimensionPx = maxDim
                                 )
@@ -241,9 +258,9 @@ fun FacebookLinkPreviewCard(
                             .border(1.dp, AppColors.primaryBlue.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (!previewImageUrl.isNullOrBlank() && !faviconFailed && mediaTier != FeedMediaTier.NONE) {
+                        if (!webIconFallbackUrl.isNullOrBlank() && !faviconFailed && mediaTier != FeedMediaTier.NONE) {
                             AsyncImage(
-                                model = FeatheredMediaCache.buildAvatarRequest(context, previewImageUrl),
+                                model = FeatheredMediaCache.buildAvatarRequest(context, webIconFallbackUrl),
                                 contentDescription = displayDomain.ifBlank { "Website icon" },
                                 contentScale = ContentScale.Fit,
                                 onState = { state ->

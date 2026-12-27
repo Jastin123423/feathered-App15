@@ -25,8 +25,8 @@ enum class OfflineLocalNotificationType(
         key = "welcome",
         notificationId = 9101,
         requestCode = 9201,
-        title = "FEATHERED",
-        message = "Hello! Welcome back to FEATHERED. Discover what's happening today.",
+        title = "feathered",
+        message = "Hello! Welcome back to feathered. Discover what's happening today.",
         targetFeature = "feed",
         intervalMs = 24L * 60L * 60L * 1000L,
         initialDelayMs = 0L,
@@ -36,8 +36,8 @@ enum class OfflineLocalNotificationType(
         key = "new_posts",
         notificationId = 9102,
         requestCode = 9202,
-        title = "FEATHERED",
-        message = "You have new posts to look at! Open FEATHERED and discover what's happening.",
+        title = "feathered",
+        message = "New posts are waiting for you! Open feathered to engage with new posts.",
         targetFeature = "feed",
         intervalMs = 12L * 60L * 60L * 1000L, // Every 12 hours
         initialDelayMs = 4L * 60L * 60L * 1000L, // Staggered +4h
@@ -47,8 +47,8 @@ enum class OfflineLocalNotificationType(
         key = "notifications",
         notificationId = 9103,
         requestCode = 9203,
-        title = "FEATHERED",
-        message = "You have notifications to look at! Open FEATHERED and catch up.",
+        title = "feathered",
+        message = "You have notifications to look at! Open feathered and catch up.",
         targetFeature = "notifications",
         intervalMs = 18L * 60L * 60L * 1000L, // Every 18 hours
         initialDelayMs = 8L * 60L * 60L * 1000L, // Staggered +8h
@@ -58,8 +58,8 @@ enum class OfflineLocalNotificationType(
         key = "messages",
         notificationId = 9104,
         requestCode = 9204,
-        title = "FEATHERED",
-        message = "You may have messages waiting for your reply. Open FEATHERED and catch up!",
+        title = "feathered",
+        message = "You may have messages waiting for your reply. Open feathered and catch up!",
         targetFeature = "messages",
         intervalMs = 16L * 60L * 60L * 1000L, // Every 16 hours
         initialDelayMs = 12L * 60L * 60L * 1000L, // Staggered +12h
@@ -69,7 +69,7 @@ enum class OfflineLocalNotificationType(
         key = "friend_discovery",
         notificationId = 9105,
         requestCode = 9205,
-        title = "FEATHERED",
+        title = "feathered",
         message = "You have new friend suggestions! Connect with people and grow your network.",
         targetFeature = "discover_people",
         intervalMs = 24L * 60L * 60L * 1000L, // Every 24 hours
@@ -94,8 +94,8 @@ enum class OfflineLocalNotificationType(
 
 /**
  * Pure local SharedPreferences storage for offline notification preferences,
- * daily welcome tracking, duplicate-delivery cooldowns, and persisted schedules.
- * Works 100% offline with no network or database dependency.
+ * daily welcome tracking, 30-minute away-from-app reminders, duplicate-delivery cooldowns,
+ * and persisted schedules. Works 100% offline with no network or database dependency.
  */
 object OfflineNotificationPrefs {
 
@@ -103,11 +103,18 @@ object OfflineNotificationPrefs {
     private const val KEY_MASTER_ENABLED = "offline_reminders_master_enabled"
     private const val KEY_WELCOME_LAST_DAY = "welcome_last_shown_day"
     private const val KEY_LAST_ANY_SCHEDULED_MS = "last_any_scheduled_reminder_ms"
+    private const val KEY_AWAY_NEXT_TRIGGER_MS = "away_30m_next_trigger_ms"
+    private const val KEY_AWAY_LAST_SHOWN_MS = "away_30m_last_shown_ms"
+    private const val KEY_AWAY_ROTATION_INDEX = "away_30m_rotation_index"
     private const val PREFIX_TYPE_ENABLED = "enabled_"
     private const val PREFIX_LAST_SHOWN_MS = "last_shown_ms_"
     private const val PREFIX_NEXT_TRIGGER_MS = "next_trigger_ms_"
 
-    // Minimum gap between any two different scheduled engagement reminders (90 minutes)
+    // 30-minute away-from-app trigger for reminders that ask the user to open feathered
+    const val AWAY_REMINDER_DELAY_MS = 30L * 60L * 1000L
+    const val MIN_AWAY_REMINDER_COOLDOWN_MS = 25L * 60L * 1000L
+
+    // Minimum gap between any two different periodic scheduled engagement reminders (90 minutes)
     const val MIN_GLOBAL_REMINDER_SPACING_MS = 90L * 60L * 1000L
 
     private fun prefs(context: Context): SharedPreferences {
@@ -182,5 +189,36 @@ object OfflineNotificationPrefs {
 
     fun clearNextTrigger(context: Context, type: OfflineLocalNotificationType) {
         prefs(context).edit().remove("$PREFIX_NEXT_TRIGGER_MS${type.key}").apply()
+    }
+
+    fun getAwayReminderNextTriggerMs(context: Context): Long {
+        return prefs(context).getLong(KEY_AWAY_NEXT_TRIGGER_MS, 0L)
+    }
+
+    fun setAwayReminderNextTriggerMs(context: Context, triggerAtMs: Long) {
+        prefs(context).edit().putLong(KEY_AWAY_NEXT_TRIGGER_MS, triggerAtMs).apply()
+    }
+
+    fun clearAwayReminderNextTrigger(context: Context) {
+        prefs(context).edit().remove(KEY_AWAY_NEXT_TRIGGER_MS).apply()
+    }
+
+    fun getAwayReminderLastShownMs(context: Context): Long {
+        return prefs(context).getLong(KEY_AWAY_LAST_SHOWN_MS, 0L)
+    }
+
+    fun markAwayReminderShown(context: Context, type: OfflineLocalNotificationType, nowMs: Long = System.currentTimeMillis()) {
+        val nextIndex = (getAwayRotationIndex(context) + 1) % OfflineLocalNotificationType.SCHEDULED_REMINDERS.size
+        prefs(context).edit()
+            .putLong(KEY_AWAY_LAST_SHOWN_MS, nowMs)
+            .putLong("$PREFIX_LAST_SHOWN_MS${type.key}", nowMs)
+            .putLong(KEY_LAST_ANY_SCHEDULED_MS, nowMs)
+            .putInt(KEY_AWAY_ROTATION_INDEX, nextIndex)
+            .remove(KEY_AWAY_NEXT_TRIGGER_MS)
+            .apply()
+    }
+
+    fun getAwayRotationIndex(context: Context): Int {
+        return prefs(context).getInt(KEY_AWAY_ROTATION_INDEX, 0).coerceAtLeast(0)
     }
 }

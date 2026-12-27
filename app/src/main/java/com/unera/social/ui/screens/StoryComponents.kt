@@ -40,9 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import com.unera.social.data.StoryMusicEngine
 import com.unera.social.ui.components.DiscussButton
 import com.unera.social.ui.components.FacebookReactionButton
 import com.unera.social.ui.components.FacebookReactionSummaryRow
@@ -312,71 +310,56 @@ fun StoryViewerDialog(
     val effectivePaused = isPaused || showReactionsTray || showReactionsSheet || showViewersSheet || showCommentSheet || showShareSheet || showMoreMenu || showDeleteConfirmDialog
 
     val resolvedMusicUrl = remember(story.musicUrl) {
-        val raw = story.musicUrl?.trim().orEmpty()
-        when {
-            raw.isBlank() -> ""
-            raw.startsWith("http://", ignoreCase = true) ||
-                raw.startsWith("https://", ignoreCase = true) ||
-                raw.startsWith("content://", ignoreCase = true) ||
-                raw.startsWith("file://", ignoreCase = true) -> raw
-            raw.startsWith("/") -> "https://featheredsocial.site$raw"
-            else -> "https://featheredsocial.site/$raw"
-        }
+        StoryMusicEngine.resolveStoryMusicUrl(story.musicUrl)
     }
-
-    // Real audio playback for story music via Media3 ExoPlayer (disk-cached)
-    val musicPlayer = remember(context) {
-        com.unera.social.data.FeatheredMediaCache.buildCachedExoPlayer(context).apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-        }
-    }
+    val isMusicBuffering by StoryMusicEngine.isActiveBuffering.collectAsState()
 
     DisposableEffect(Unit) {
         onDispose {
-            musicPlayer.stop()
-            musicPlayer.release()
+            StoryMusicEngine.closeViewerSession()
         }
     }
 
     LaunchedEffect(story.id, resolvedMusicUrl) {
         if (resolvedMusicUrl.isNotBlank()) {
-            // Never start muted for owner or admin
+            // Never start muted for owner, admin, or viewer
             isMuted = false
-            try {
-                musicPlayer.stop()
-                musicPlayer.setMediaItem(MediaItem.fromUri(resolvedMusicUrl))
-                musicPlayer.prepare()
-                if (story.musicStart > 0) {
-                    musicPlayer.seekTo(story.musicStart * 1000L)
-                }
-                musicPlayer.volume = 1f
-                musicPlayer.playWhenReady = !effectivePaused
-            } catch (_: Exception) {
-                // Ignore malformed audio URLs safely
-            }
-        } else {
-            musicPlayer.stop()
-            musicPlayer.clearMediaItems()
         }
+        val nextStory = StoryMusicEngine.findNextStoryForPreload(story, allStories)
+        StoryMusicEngine.openStory(
+            context = context,
+            story = story,
+            nextStory = nextStory,
+            startPaused = effectivePaused,
+            startMuted = if (resolvedMusicUrl.isNotBlank()) false else isMuted
+        )
     }
 
     LaunchedEffect(effectivePaused, isMuted, resolvedMusicUrl) {
         if (resolvedMusicUrl.isNotBlank()) {
-            musicPlayer.volume = if (isMuted) 0f else 1f
-            musicPlayer.playWhenReady = !effectivePaused
+            StoryMusicEngine.setPlaybackControls(paused = effectivePaused, muted = isMuted)
         }
     }
 
-    // Auto-advance progress timer (paused if held down or modal/menu open)
+    // Auto-advance progress timer (paused if held down, modal open, or audio briefly buffering)
     LaunchedEffect(story.id, effectivePaused, resolvedMusicUrl) {
         if (!effectivePaused) {
             val stepMs = 50L
             val totalMs = if (resolvedMusicUrl.isNotBlank()) 15000L else 5000L
             val increment = stepMs.toFloat() / totalMs.toFloat()
+            var consecutiveBufferWaitMs = 0L
             while (progress < 1f) {
                 delay(stepMs)
                 if (!effectivePaused) {
-                    progress = (progress + increment).coerceAtMost(1f)
+                    val waitingForAudio = resolvedMusicUrl.isNotBlank() &&
+                        isMusicBuffering &&
+                        consecutiveBufferWaitMs < 3_500L
+                    if (waitingForAudio) {
+                        consecutiveBufferWaitMs += stepMs
+                    } else {
+                        consecutiveBufferWaitMs = 0L
+                        progress = (progress + increment).coerceAtMost(1f)
+                    }
                 }
             }
             if (progress >= 1f) {

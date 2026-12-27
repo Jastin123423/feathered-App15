@@ -78,11 +78,18 @@ object FeedDiskCache {
         val updatedAtMs: Long = System.currentTimeMillis()
     )
 
+    data class LocalPostMetadata(
+        val feeling: String? = null,
+        val location: String? = null,
+        val updatedAtMs: Long = System.currentTimeMillis()
+    )
+
     // Fast in-memory mirrors for zero-disk-I/O reads during scrolling and reconciliation
     private val parsedMemoryCache = ConcurrentHashMap<String, List<Post>>()
     private val metaMemoryCache = ConcurrentHashMap<String, CachedStreamMeta>()
     private val deletedPostIds = ConcurrentHashMap.newKeySet<Long>()
     private val localEdits = ConcurrentHashMap<Long, LocalPostEdit>()
+    private val localPostMetadata = ConcurrentHashMap<Long, LocalPostMetadata>()
     private val localEventRsvps = ConcurrentHashMap<Long, LocalEventRsvp>()
 
     fun feedKey(userId: Long): String = "feeds_u$userId"
@@ -384,6 +391,7 @@ object FeedDiskCache {
         if (postId <= 0L) return
         deletedPostIds.add(postId)
         localEdits.remove(postId)
+        localPostMetadata.remove(postId)
         parsedMemoryCache.keys.toList().forEach { key ->
             parsedMemoryCache[key]?.let { list ->
                 parsedMemoryCache[key] = list.filterNot { it.id == postId }
@@ -559,6 +567,16 @@ object FeedDiskCache {
     fun recordPostCreated(post: Post, activeUserId: Long) {
         if (post.id <= 0L) return
         deletedPostIds.remove(post.id)
+        val cleanFeeling = post.feeling?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val cleanLocation = post.location?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        if (cleanFeeling != null || cleanLocation != null) {
+            localPostMetadata[post.id] = LocalPostMetadata(
+                feeling = cleanFeeling,
+                location = cleanLocation,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            persistOverridesAsync()
+        }
         val keys = listOfNotNull(
             if (activeUserId > 0L) feedKey(activeUserId) else guestPostsKey(),
             if (activeUserId > 0L) userPostsKey(activeUserId, activeUserId) else null
@@ -586,6 +604,7 @@ object FeedDiskCache {
         return posts.mapNotNull { post ->
             if (deletedPostIds.contains(post.id)) return@mapNotNull null
             val edit = localEdits[post.id]
+            val meta = localPostMetadata[post.id]
             // Only apply local edit patches that are recent (< 15 min) so future server updates win cleanly
             val postWithEdit = if (edit != null && (now - edit.updatedAtMs) < 15L * 60L * 1000L) {
                 post.copy(
@@ -602,7 +621,20 @@ object FeedDiskCache {
             } else {
                 post
             }
-            applyEventOverrideToPost(postWithEdit, now)
+            val postWithMeta = if (meta != null) {
+                val resolvedFeeling = postWithEdit.feeling?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?: meta.feeling
+                val resolvedLocation = postWithEdit.location?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?: meta.location
+                if (resolvedFeeling != postWithEdit.feeling || resolvedLocation != postWithEdit.location) {
+                    postWithEdit.copy(feeling = resolvedFeeling, location = resolvedLocation)
+                } else {
+                    postWithEdit
+                }
+            } else {
+                postWithEdit
+            }
+            applyEventOverrideToPost(postWithMeta, now)
         }
     }
 
@@ -646,6 +678,21 @@ object FeedDiskCache {
                 }
             }
             root.put("edits", editsObj)
+
+            val metaObj = JSONObject()
+            localPostMetadata.entries
+                .sortedByDescending { it.value.updatedAtMs }
+                .take(300)
+                .forEach { (id, meta) ->
+                    val mo = JSONObject().apply {
+                        meta.feeling?.let { put("feeling", it) }
+                        meta.location?.let { put("location", it) }
+                        put("updatedAtMs", meta.updatedAtMs)
+                    }
+                    metaObj.put(id.toString(), mo)
+                }
+            root.put("postMetadata", metaObj)
+
             val tmp = File(dir, "$OVERRIDES_FILE.tmp")
             val finalFile = File(dir, OVERRIDES_FILE)
             tmp.writeText(root.toString())
@@ -696,6 +743,28 @@ object FeedDiskCache {
                             linkPreview = parsedLinkOv,
                             hasLinkPreviewOverride = hasLinkOv,
                             updatedAtMs = updatedAt
+                        )
+                    }
+                }
+            }
+            val metaObj = root.optJSONObject("postMetadata")
+            if (metaObj != null) {
+                val keys = metaObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val id = k.toLongOrNull() ?: continue
+                    val mo = metaObj.optJSONObject(k) ?: continue
+                    val feeling = if (mo.has("feeling") && !mo.isNull("feeling")) {
+                        mo.optString("feeling").takeIf { it.isNotBlank() && it != "null" }
+                    } else null
+                    val location = if (mo.has("location") && !mo.isNull("location")) {
+                        mo.optString("location").takeIf { it.isNotBlank() && it != "null" }
+                    } else null
+                    if (feeling != null || location != null) {
+                        localPostMetadata[id] = LocalPostMetadata(
+                            feeling = feeling,
+                            location = location,
+                            updatedAtMs = mo.optLong("updatedAtMs", System.currentTimeMillis())
                         )
                     }
                 }

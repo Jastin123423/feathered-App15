@@ -1354,6 +1354,7 @@ object PostsApiService {
             likesCount = finalLikesCount
         )
 
+        val parsedFeeling = extractFeeling(obj, rawObj, metaObj)
         val parsedLocation = obj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: rawObj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: metaObj?.optString("location")?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
@@ -1378,6 +1379,7 @@ object PostsApiService {
             isSaved = false,
             myReaction = myReaction,
             reactions = reactionsList,
+            feeling = parsedFeeling,
             location = parsedLocation,
             backgroundStyle = backgroundStyle,
             groupId = groupId,
@@ -1566,6 +1568,7 @@ object PostsApiService {
         val finalVideoUrl = videoUrlRaw ?: if (isVideo && isVideoExt) mediaUrl else null
         val finalMediaType = if (isVideo) "video" else if (mediaTypeRaw != null && mediaTypeRaw != "video") mediaTypeRaw else if (resolvedMediaUrls.isNotEmpty()) "image" else null
 
+        val parsedFeeling = extractFeeling(obj, rawObj, metaObj)
         val parsedLocation = obj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: rawObj.optString("location").takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
             ?: metaObj?.optString("location")?.takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
@@ -1648,6 +1651,7 @@ object PostsApiService {
             isSaved = false,
             myReaction = parsedMyReaction,
             reactions = parsedReactions,
+            feeling = parsedFeeling,
             location = parsedLocation,
             backgroundStyle = backgroundStyle,
             groupId = groupId,
@@ -1658,6 +1662,26 @@ object PostsApiService {
             createdAt = rawDate,
             userId = userId
         )
+    }
+
+    private fun extractFeeling(
+        obj: JSONObject,
+        rawObj: JSONObject,
+        metaObj: JSONObject? = null
+    ): String? {
+        val keys = listOf("feeling", "feeling_activity", "feelingActivity", "activity", "mood")
+        val containers = listOfNotNull(obj, rawObj, metaObj)
+        for (container in containers) {
+            for (key in keys) {
+                if (container.has(key) && !container.isNull(key)) {
+                    val value = container.optString(key, "").trim()
+                    if (value.isNotEmpty() && !value.equals("null", ignoreCase = true) && !value.equals("undefined", ignoreCase = true)) {
+                        return value
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun extractLinkPreview(

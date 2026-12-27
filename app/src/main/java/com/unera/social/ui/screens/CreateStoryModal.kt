@@ -52,6 +52,7 @@ import coil.compose.AsyncImage
 import com.unera.social.data.BackgroundsApiService
 import com.unera.social.data.RemotePostBackground
 import com.unera.social.data.StoriesApiService
+import com.unera.social.data.StoryMusicEngine
 import com.unera.social.model.Song
 import com.unera.social.model.User
 import com.unera.social.ui.components.ALL_TEXT_POST_BACKGROUNDS
@@ -711,10 +712,10 @@ fun CreateStoryDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = music.artist,
+                                        text = "${music.artist} • Starts at 0:20",
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Normal,
-                                        color = Color.White.copy(alpha = 0.7f),
+                                        color = Color.White.copy(alpha = 0.78f),
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1459,6 +1460,7 @@ fun CreateStoryDialog(
                 LiveMusicPickerModal(
                     onDismiss = { showMusicPicker = false },
                     onSelectSong = { song ->
+                        StoryMusicEngine.prefetchAudioUrl(context, song.audioUrl)
                         selectedMusic = SelectedMusicInfo(
                             title = song.title,
                             artist = song.artist,
@@ -1501,14 +1503,51 @@ fun LiveMusicPickerModal(
     var isLoading by remember { mutableStateOf(true) }
     var previewSongId by remember { mutableStateOf<String?>(null) }
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+    val exoPlayer = remember(context) {
+        StoryMusicEngine.buildStoryAudioPlayer(context).apply {
             repeatMode = Player.REPEAT_MODE_OFF
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(exoPlayer) {
+        var retriedShortTrackFromZero = false
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                retriedShortTrackFromZero = false
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        val clamped = StoryMusicEngine.clampStartPositionForDuration(
+                            StoryMusicEngine.DEFAULT_STORY_MUSIC_START_MS,
+                            exoPlayer.duration
+                        )
+                        if (clamped == 0L && !retriedShortTrackFromZero && exoPlayer.currentPosition > 500L) {
+                            retriedShortTrackFromZero = true
+                            exoPlayer.seekTo(0L)
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        val clamped = StoryMusicEngine.clampStartPositionForDuration(
+                            StoryMusicEngine.DEFAULT_STORY_MUSIC_START_MS,
+                            exoPlayer.duration
+                        )
+                        if (clamped == 0L && !retriedShortTrackFromZero) {
+                            retriedShortTrackFromZero = true
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.play()
+                        } else {
+                            retriedShortTrackFromZero = false
+                            previewSongId = null
+                        }
+                    }
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
         onDispose {
+            exoPlayer.removeListener(listener)
             exoPlayer.stop()
             exoPlayer.release()
         }
@@ -1539,6 +1578,10 @@ fun LiveMusicPickerModal(
         try {
             val songs = StoriesApiService.fetchSongs()
             liveSongs = songs
+            // Warm top tracks into disk cache for instant 20s preview & story attachment
+            songs.take(3).forEach { track ->
+                StoryMusicEngine.prefetchAudioUrl(context, track.audioUrl, 512L * 1024L)
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
@@ -1775,8 +1818,12 @@ fun LiveMusicPickerModal(
                                                 } else {
                                                     exoPlayer.stop()
                                                     exoPlayer.clearMediaItems()
-                                                    if (song.audioUrl.isNotBlank()) {
-                                                        exoPlayer.setMediaItem(MediaItem.fromUri(song.audioUrl))
+                                                    val resolvedUrl = StoryMusicEngine.resolveStoryMusicUrl(song.audioUrl)
+                                                    if (resolvedUrl.isNotBlank()) {
+                                                        exoPlayer.setMediaItem(
+                                                            MediaItem.fromUri(resolvedUrl),
+                                                            StoryMusicEngine.DEFAULT_STORY_MUSIC_START_MS
+                                                        )
                                                         exoPlayer.prepare()
                                                         exoPlayer.play()
                                                         previewSongId = song.id

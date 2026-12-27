@@ -44,6 +44,9 @@ class FeatheredApplication : Application(), ImageLoaderFactory {
                 startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
                 if (startedActivityCount == 0 && !activity.isChangingConfigurations) {
                     AppForegroundState.setForeground(false)
+                    com.unera.social.notifications.OfflineLocalNotificationManager.onAppBackgrounded(
+                        this@FeatheredApplication
+                    )
                 }
             }
 

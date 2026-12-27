@@ -2109,7 +2109,20 @@ fun WebPostCard(
                             }
                         }
 
-                        // Sub-line: author / timestamp • globe • feeling / group / etc.
+                        // Prominent 3D Feeling line directly under author name (matches Facebook style)
+                        if (!post.feeling.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            PostFeelingInlineRow(
+                                rawFeeling = post.feeling,
+                                iconSize = 20.dp,
+                                fontSize = 13.5.sp,
+                                prefixColor = AppColors.textSecondary,
+                                labelColor = AppColors.textPrimary,
+                                modifier = Modifier.testTag("post_feeling_${post.id}")
+                            )
+                        }
+
+                        // Sub-line: author / timestamp • globe • location / group / etc.
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -2176,17 +2189,6 @@ fun WebPostCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-
-                            if (!post.feeling.isNullOrBlank()) {
-                                Text("•", fontSize = 13.sp, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal, color = AppColors.textSecondary)
-                                Text(
-                                    text = "feeling ${post.feeling}",
-                                    fontSize = 13.sp,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    color = AppColors.textSecondary
-                                )
                             }
 
                             if (post.groupId != null && !displayLocation.isNullOrBlank()) {
@@ -4491,6 +4493,16 @@ fun SharedPostNestedCard(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 VerifiedBadge(size = 14.dp)
                             }
+                        }
+                        if (!sharedPost.feeling.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(1.dp))
+                            PostFeelingInlineRow(
+                                rawFeeling = sharedPost.feeling,
+                                iconSize = 16.dp,
+                                fontSize = 12.sp,
+                                prefixColor = AppColors.textSecondary,
+                                labelColor = AppColors.textPrimary
+                            )
                         }
                         Text(
                             text = if (isGroup) {

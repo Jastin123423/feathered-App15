@@ -84,7 +84,7 @@ fun SuggestedProfilesPage(
 
     val availableUsers = remember(users, currentUser) {
         users.filter { u ->
-            u.id != currentUser.id
+            u.id != currentUser.id && !u.isFollowing
         }.map { u ->
             val reason = if (
                 u.location.isNotBlank() &&
@@ -96,6 +96,13 @@ fun SuggestedProfilesPage(
                 "Suggested for you"
             }
             SuggestedUserItem(user = u, score = 0, reason = reason)
+        }
+    }
+
+    // Automatically top up more new people when following users shrinks the visible list
+    LaunchedEffect(availableUsers.size, hasMore, isLoadingMore, isLoading) {
+        if (hasMore && !isLoadingMore && !isLoading && availableUsers.size < 6) {
+            onLoadMore()
         }
     }
 
@@ -200,6 +207,7 @@ fun SuggestedProfilesPage(
                             verticalAlignment = Alignment.Top,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .clickable { onProfileClick(user.id) }
                                 .padding(horizontal = 16.dp, vertical = 11.dp)
                                 .testTag("discover_profile_row_${user.id}")

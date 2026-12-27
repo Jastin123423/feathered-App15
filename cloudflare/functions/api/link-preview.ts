@@ -165,26 +165,63 @@ function resolveSafeAssetUrl(baseUrl: string, rawAsset?: string | null): string 
   }
 }
 
-function extractMetaMap(html: string): Record<string, string> {
-  const map: Record<string, string> = {};
+function isLikelyWebIconUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  const lower = rawUrl.trim().toLowerCase();
+  const pathOnly = lower.split("?")[0].split("#")[0];
+  if (pathOnly.endsWith(".ico")) return true;
+  if (
+    lower.includes("favicon") ||
+    lower.includes("apple-touch-icon") ||
+    lower.includes("android-chrome") ||
+    lower.includes("mstile-") ||
+    lower.includes("safari-pinned-tab") ||
+    lower.includes("site-icon") ||
+    lower.includes("site_icon") ||
+    lower.includes("web-app-manifest-") ||
+    lower.includes("/icons/favicon") ||
+    lower.includes("/favicons/")
+  ) {
+    return true;
+  }
+  if (/cropped-[^/]*-(?:32x32|48x48|64x64|96x96|128x128|150x150|180x180|192x192|270x270)\./.test(pathOnly)) {
+    return true;
+  }
+  if (/(?:^|[/_\-.])(?:16x16|24x24|32x32|48x48|64x64)(?:[/_\-.]|$)/.test(pathOnly)) {
+    return true;
+  }
+  if (/[?&](?:w|width|s|size)=(?:16|24|32|48|64)(?:&|$)/.test(lower)) {
+    return true;
+  }
+  if (pathOnly.endsWith(".svg") && (pathOnly.includes("icon") || pathOnly.includes("logo"))) {
+    return true;
+  }
+  return false;
+}
+
+function extractMetaLists(html: string): Record<string, string[]> {
+  const map: Record<string, string[]> = {};
   const metaTagRe = /<meta\b[^>]*>/gi;
   const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 
   for (const tagMatch of html.matchAll(metaTagRe)) {
     const tag = tagMatch[0];
-    let key = "";
+    const keys: string[] = [];
     let content = "";
     for (const attr of tag.matchAll(attrRe)) {
       const name = attr[1].toLowerCase();
       const val = (attr[2] ?? attr[3] ?? attr[4] ?? "").trim();
-      if ((name === "property" || name === "name" || name === "itemprop") && !key && val) {
-        key = val.toLowerCase();
+      if ((name === "property" || name === "name" || name === "itemprop") && val) {
+        keys.push(val.toLowerCase());
       } else if (name === "content" && val) {
         content = val;
       }
     }
-    if (key && content && !(key in map)) {
-      map[key] = content;
+    if (keys.length > 0 && content) {
+      for (const k of keys) {
+        if (!map[k]) map[k] = [];
+        if (!map[k].includes(content)) map[k].push(content);
+      }
     }
   }
   return map;
@@ -207,42 +244,223 @@ function extractSchemaImageField(val: unknown): string | null {
   return null;
 }
 
-function extractSchemaOrg(html: string): { image: string | null; title: string | null; description: string | null } {
+function extractSchemaOrg(html: string): {
+  primaryImage: string | null;
+  secondaryImage: string | null;
+  title: string | null;
+  description: string | null;
+} {
   const re = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-  let image: string | null = null;
+  let primaryImage: string | null = null;
+  let secondaryImage: string | null = null;
   let title: string | null = null;
   let description: string | null = null;
 
-  const inspect = (node: unknown) => {
+  const primaryTypes = new Set([
+    "article", "newsarticle", "blogposting", "reportagearticle", "techarticle",
+    "webpage", "itempage", "product", "videoobject", "recipe", "event",
+    "course", "creativework", "socialmediaposting", "liveblogposting",
+  ]);
+  const nonContentTypes = new Set(["organization", "person", "website", "breadcrumblist"]);
+
+  const collectById = (node: unknown, out: Map<string, string>) => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-      for (const item of node.slice(0, 10)) inspect(item);
+      for (const item of node.slice(0, 25)) collectById(item, out);
       return;
     }
     const obj = node as Record<string, unknown>;
-    if (!image) {
-      image = extractSchemaImageField(obj.image) ?? extractSchemaImageField(obj.thumbnailUrl);
+    const id = typeof obj["@id"] === "string" ? obj["@id"].trim() : "";
+    const url =
+      (typeof obj.url === "string" && obj.url.trim()) ||
+      (typeof obj.contentUrl === "string" && obj.contentUrl.trim()) ||
+      "";
+    if (id && url) out.set(id, url);
+    if (obj["@graph"]) collectById(obj["@graph"], out);
+  };
+
+  const resolveRefOrImage = (val: unknown, byId: Map<string, string>): string | null => {
+    if (val && typeof val === "object" && !Array.isArray(val)) {
+      const obj = val as Record<string, unknown>;
+      if (typeof obj["@id"] === "string" && !obj.url && !obj.contentUrl) {
+        const hit = byId.get(obj["@id"].trim());
+        if (hit) return hit;
+      }
     }
-    if (!title) {
+    return extractSchemaImageField(val);
+  };
+
+  const inspect = (node: unknown, byId: Map<string, string>) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node.slice(0, 25)) inspect(item, byId);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const rawType = obj["@type"];
+    const types = Array.isArray(rawType)
+      ? rawType.map((t) => String(t).toLowerCase())
+      : typeof rawType === "string"
+        ? [rawType.toLowerCase()]
+        : [];
+    const isPrimaryContent = types.some((t) => primaryTypes.has(t));
+    const isOrgOrSite = types.length > 0 && types.every((t) => nonContentTypes.has(t));
+
+    const primaryFieldImg = resolveRefOrImage(obj.primaryImageOfPage, byId);
+    const nodeImg = resolveRefOrImage(obj.image, byId) ?? resolveRefOrImage(obj.thumbnailUrl, byId);
+
+    if (!primaryImage) {
+      if (primaryFieldImg && !isLikelyWebIconUrl(primaryFieldImg)) primaryImage = primaryFieldImg;
+      else if (isPrimaryContent && nodeImg && !isLikelyWebIconUrl(nodeImg)) primaryImage = nodeImg;
+    }
+    if (!secondaryImage && !isOrgOrSite && nodeImg && !isLikelyWebIconUrl(nodeImg)) {
+      const idStr = typeof obj["@id"] === "string" ? obj["@id"].toLowerCase() : "";
+      if (!idStr.includes("logo") && !idStr.includes("favicon")) {
+        secondaryImage = nodeImg;
+      }
+    }
+    if (!title && !isOrgOrSite) {
       if (typeof obj.headline === "string" && obj.headline.trim()) title = obj.headline.trim();
       else if (typeof obj.name === "string" && obj.name.trim()) title = obj.name.trim();
     }
-    if (!description && typeof obj.description === "string" && obj.description.trim()) {
+    if (!description && !isOrgOrSite && typeof obj.description === "string" && obj.description.trim()) {
       description = obj.description.trim();
     }
-    if (obj["@graph"]) inspect(obj["@graph"]);
+    if (obj["@graph"]) inspect(obj["@graph"], byId);
   };
 
   for (const match of html.matchAll(re)) {
     try {
-      inspect(JSON.parse(match[1].trim()));
+      const parsed = JSON.parse(match[1].trim());
+      const byId = new Map<string, string>();
+      collectById(parsed, byId);
+      inspect(parsed, byId);
     } catch {
       // Ignore malformed JSON-LD blocks
     }
-    if (image && title && description) break;
+    if (primaryImage && title && description) break;
   }
 
-  return { image, title, description };
+  return { primaryImage, secondaryImage, title, description };
+}
+
+function extractLinkImageHints(html: string, finalUrl: string): string[] {
+  const results: string[] = [];
+  const linkRe = /<link\b[^>]*>/gi;
+  const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  for (const match of html.matchAll(linkRe)) {
+    let rel = "";
+    let asAttr = "";
+    let href = "";
+    for (const attr of match[0].matchAll(attrRe)) {
+      const name = attr[1].toLowerCase();
+      const val = (attr[2] ?? attr[3] ?? attr[4] ?? "").trim();
+      if (name === "rel") rel = val.toLowerCase();
+      if (name === "as") asAttr = val.toLowerCase();
+      if (name === "href") href = val;
+    }
+    if (!href) continue;
+    const isImageSrc = rel.split(/\s+/).includes("image_src");
+    const isPreloadHero = rel.includes("preload") && asAttr === "image";
+    if (isImageSrc || isPreloadHero) {
+      const resolved = resolveSafeAssetUrl(finalUrl, href);
+      if (resolved && !isLikelyWebIconUrl(resolved) && !results.includes(resolved)) {
+        results.push(resolved);
+      }
+    }
+  }
+  return results;
+}
+
+function pickLargestFromSrcset(srcset?: string): string | null {
+  if (!srcset) return null;
+  let bestUrl: string | null = null;
+  let bestWeight = -1;
+  for (const entry of srcset.split(",")) {
+    const parts = entry.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) continue;
+    const url = parts[0];
+    const desc = (parts[1] ?? "").toLowerCase();
+    let weight = 1;
+    if (desc.endsWith("w")) weight = parseInt(desc.slice(0, -1), 10) || 0;
+    else if (desc.endsWith("x")) weight = Math.round((parseFloat(desc.slice(0, -1)) || 1) * 400);
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      bestUrl = url;
+    }
+  }
+  return bestUrl;
+}
+
+function extractFeaturedBodyImage(html: string, finalUrl: string): string | null {
+  const sections: Array<[string, number]> = [];
+  const articleMatch = html.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
+  if (articleMatch?.[1]) sections.push([articleMatch[1], 40]);
+  const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+  if (mainMatch?.[1]) sections.push([mainMatch[1], 25]);
+  const figureMatch = html.match(/<figure\b[^>]*>([\s\S]*?)<\/figure>/i);
+  if (figureMatch?.[1]) sections.push([figureMatch[1], 20]);
+  sections.push([html, 0]);
+
+  const imgRe = /<img\b[^>]*>/gi;
+  const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let bestUrl: string | null = null;
+  let bestScore = -1e9;
+
+  for (const [secHtml, boost] of sections) {
+    let inspected = 0;
+    for (const match of secHtml.matchAll(imgRe)) {
+      if (++inspected > 60) break;
+      const attrs: Record<string, string> = {};
+      for (const attr of match[0].matchAll(attrRe)) {
+        const val = (attr[2] ?? attr[3] ?? attr[4] ?? "").trim();
+        if (val) attrs[attr[1].toLowerCase()] = val;
+      }
+      const candidateSrc =
+        attrs["data-full-src"] ||
+        attrs["data-large-file"] ||
+        attrs["data-orig-file"] ||
+        attrs["data-lazy-src"] ||
+        attrs["data-src"] ||
+        attrs["data-original"] ||
+        pickLargestFromSrcset(attrs["srcset"] || attrs["data-srcset"]) ||
+        attrs["src"];
+      if (!candidateSrc) continue;
+      if (/^(data:|blob:)/i.test(candidateSrc)) continue;
+
+      const resolved = resolveSafeAssetUrl(finalUrl, candidateSrc);
+      if (!resolved || isLikelyWebIconUrl(resolved)) continue;
+      const pathOnly = resolved.toLowerCase().split("?")[0].split("#")[0];
+      if (pathOnly.endsWith(".svg") || pathOnly.endsWith(".ico")) continue;
+
+      const w = parseInt((attrs["width"] ?? "").replace(/\D+/g, ""), 10);
+      const h = parseInt((attrs["height"] ?? "").replace(/\D+/g, ""), 10);
+      if ((w > 0 && w < 200) || (h > 0 && h < 120)) continue;
+
+      const metaText = `${attrs["class"] ?? ""} ${attrs["id"] ?? ""} ${attrs["alt"] ?? ""} ${pathOnly}`.toLowerCase();
+      if (/\b(avatar|gravatar|logo|brand|favicon|emoji|smiley|badge|spinner|loader|pixel|spacer|tracking|advert|ad-banner|doubleclick)\b/.test(metaText)) {
+        continue;
+      }
+
+      let score = boost;
+      if (/(wp-post-image|featured|post-thumbnail|hero|article-image|cover|lead-image|entry-image|attachment-full|attachment-large)/.test(metaText)) {
+        score += 60;
+      }
+      if ((attrs["fetchpriority"] ?? "").toLowerCase() === "high") score += 30;
+      if (w >= 600) score += 35;
+      else if (w >= 400) score += 20;
+      if (h >= 300) score += 15;
+      if (/\.(jpe?g|webp)$/.test(pathOnly)) score += 10;
+      score -= Math.floor(inspected / 4);
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = resolved;
+      }
+    }
+    if (bestUrl && bestScore >= 40) break;
+  }
+  return bestUrl;
 }
 
 function extractFavicon(html: string, finalUrl: string): string | null {
@@ -360,7 +578,12 @@ async function fetchHtmlSafely(startUrl: URL): Promise<{ finalUrl: URL; html: st
         chunks.push(slice);
         received += slice.byteLength;
         html += decoder.decode(slice, { stream: true });
-        if (received >= 32 * 1024 && /<\/head>/i.test(html) && !/application\/ld\+json/i.test(html)) {
+        if (
+          received >= 32 * 1024 &&
+          /<\/head>/i.test(html) &&
+          /(og:image|twitter:image)/i.test(html) &&
+          !/application\/ld\+json/i.test(html)
+        ) {
           await reader.cancel();
           break;
         }
@@ -429,43 +652,57 @@ export const onRequestGet: PagesFunction = async (context) => {
     return jsonResponse({ success: true, preview: fallback, ...fallback }, 200, 300);
   }
 
-  const meta = extractMetaMap(fetched.html);
+  const metaLists = extractMetaLists(fetched.html);
+  const firstMeta = (key: string) => metaLists[key]?.[0] ?? "";
   const schema = extractSchemaOrg(fetched.html);
   const finalUrlStr = fetched.finalUrl.toString();
 
-  // Strict Image Priority: og:image -> twitter:image -> Schema.org -> favicon
-  const rawPrimaryImage =
-    meta["og:image:secure_url"] ||
-    meta["og:image"] ||
-    meta["og:image:url"] ||
-    meta["twitter:image"] ||
-    meta["twitter:image:src"] ||
-    schema.image ||
+  // Strict Feature Image Priority over Web Icon:
+  // og:image -> twitter:image -> Schema.org primary -> link hints -> featured body <img> -> favicon fallback
+  const rawCandidates: string[] = [
+    ...(metaLists["og:image:secure_url"] ?? []),
+    ...(metaLists["og:image"] ?? []),
+    ...(metaLists["og:image:url"] ?? []),
+    ...(metaLists["twitter:image"] ?? []),
+    ...(metaLists["twitter:image:src"] ?? []),
+    ...(schema.primaryImage ? [schema.primaryImage] : []),
+    ...extractLinkImageHints(fetched.html, finalUrlStr),
+    ...(metaLists["image"] ?? []),
+    ...(metaLists["thumbnail"] ?? []),
+    ...(schema.secondaryImage ? [schema.secondaryImage] : []),
+    ...(extractFeaturedBodyImage(fetched.html, finalUrlStr) ? [extractFeaturedBodyImage(fetched.html, finalUrlStr)!] : []),
+  ];
+
+  const resolvedCandidates = Array.from(
+    new Set(rawCandidates.map((c) => resolveSafeAssetUrl(finalUrlStr, c)).filter((u): u is string => Boolean(u)))
+  );
+  const bestFeatureImage = resolvedCandidates.find((u) => !isLikelyWebIconUrl(u)) ?? null;
+  const faviconUrl =
+    extractFavicon(fetched.html, finalUrlStr) ??
+    resolvedCandidates.find((u) => isLikelyWebIconUrl(u)) ??
     null;
 
-  const resolvedPrimaryImage = resolveSafeAssetUrl(finalUrlStr, rawPrimaryImage);
-  const faviconUrl = extractFavicon(fetched.html, finalUrlStr);
-  const finalImage = resolvedPrimaryImage ?? faviconUrl;
-  const isFaviconOnly = !resolvedPrimaryImage && Boolean(faviconUrl);
+  const finalImage = bestFeatureImage ?? faviconUrl;
+  const isFaviconOnly = !bestFeatureImage && Boolean(finalImage);
 
   // Strict Title Priority: og:title -> twitter:title -> HTML <title>
   const htmlTitleMatch = fetched.html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   const htmlTitle = htmlTitleMatch?.[1]?.replace(/\s+/g, " ").trim() || "";
   const title = decodeHtmlEntities(
-    meta["og:title"] || meta["twitter:title"] || htmlTitle || schema.title || domain
+    firstMeta("og:title") || firstMeta("twitter:title") || htmlTitle || schema.title || domain
   )
     .trim()
     .slice(0, 240);
 
   // Strict Description Priority: og:description -> twitter:description -> HTML meta description
   const description = decodeHtmlEntities(
-    meta["og:description"] || meta["twitter:description"] || meta["description"] || schema.description || ""
+    firstMeta("og:description") || firstMeta("twitter:description") || firstMeta("description") || schema.description || ""
   )
     .trim()
     .slice(0, 400);
 
   // Strict Website Name Priority: og:site_name -> website domain
-  const siteName = decodeHtmlEntities(meta["og:site_name"] || domain)
+  const siteName = decodeHtmlEntities(firstMeta("og:site_name") || domain)
     .trim()
     .slice(0, 80);
 

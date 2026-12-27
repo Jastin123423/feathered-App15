@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.unera.social.data.ActiveMentionQuery
+import com.unera.social.data.LinkPreviewService
 import com.unera.social.data.SocialEntityParser
 import com.unera.social.data.SocialTokenType
 import com.unera.social.model.User
@@ -52,6 +53,9 @@ import kotlinx.coroutines.delay
 
 const val TAG_HASHTAG_ANNOTATION = "SOCIAL_HASHTAG"
 const val TAG_MENTION_ANNOTATION = "SOCIAL_MENTION"
+const val TAG_URL_ANNOTATION = "SOCIAL_URL"
+
+private val INLINE_URL_REGEX = Regex("""(?i)\bhttps?://[^\s<>"{}|\\^`\[\]]+""")
 
 /**
  * Ambient actions provided at root (MainActivity) so every post, group post, comment, reply,
@@ -78,11 +82,40 @@ fun buildSocialAnnotatedString(
 ): AnnotatedString {
     if (text.isEmpty()) return AnnotatedString("")
     val tokens = SocialEntityParser.findAllTokens(text)
-    if (tokens.isEmpty()) return AnnotatedString(text)
+    val urlMatches = INLINE_URL_REGEX.findAll(text).mapNotNull { match ->
+        val cleaned = LinkPreviewService.cleanExtractedUrl(match.value) ?: return@mapNotNull null
+        if (!LinkPreviewService.isSafePublicHttpUrl(cleaned)) return@mapNotNull null
+        val end = match.range.first + cleaned.length
+        Triple(match.range.first, end, cleaned)
+    }.toList()
+
+    if (tokens.isEmpty() && urlMatches.isEmpty()) return AnnotatedString(text)
 
     return buildAnnotatedString {
         append(text)
+        for ((start, end, url) in urlMatches) {
+            addStyle(
+                style = SpanStyle(
+                    color = accentColor,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline
+                ),
+                start = start,
+                end = end
+            )
+            addStringAnnotation(
+                tag = TAG_URL_ANNOTATION,
+                annotation = url,
+                start = start,
+                end = end
+            )
+        }
         for (token in tokens) {
+            // Skip hashtags/mentions that live inside a URL (e.g. URL anchors #section)
+            val overlapsUrl = urlMatches.any { (uStart, uEnd, _) ->
+                token.start < uEnd && token.end > uStart
+            }
+            if (overlapsUrl) continue
             val tag = when (token.type) {
                 SocialTokenType.HASHTAG -> TAG_HASHTAG_ANNOTATION
                 SocialTokenType.MENTION -> TAG_MENTION_ANNOTATION
@@ -151,6 +184,7 @@ fun SocialRichText(
     onLongPress: (() -> Unit)? = null
 ) {
     val socialActions = LocalSocialTextActions.current
+    val directUrlOpener = LocalDirectUrlOpener.current
     val annotated = remember(text, accentColor, highlightWeight) {
         buildSocialAnnotatedString(
             text = text,
@@ -161,7 +195,8 @@ fun SocialRichText(
 
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     val hasInteractiveSpans = remember(annotated) {
-        annotated.getStringAnnotations(TAG_HASHTAG_ANNOTATION, 0, annotated.length).isNotEmpty() ||
+        annotated.getStringAnnotations(TAG_URL_ANNOTATION, 0, annotated.length).isNotEmpty() ||
+            annotated.getStringAnnotations(TAG_HASHTAG_ANNOTATION, 0, annotated.length).isNotEmpty() ||
             annotated.getStringAnnotations(TAG_MENTION_ANNOTATION, 0, annotated.length).isNotEmpty()
     }
 
@@ -175,6 +210,13 @@ fun SocialRichText(
                 val layout = layoutResult
                 if (layout != null && hasInteractiveSpans) {
                     val charOffset = layout.getOffsetForPosition(tapOffset)
+                    val urlSpan = annotated
+                        .getStringAnnotations(TAG_URL_ANNOTATION, charOffset, charOffset)
+                        .firstOrNull()
+                    if (urlSpan != null && directUrlOpener != null) {
+                        directUrlOpener(urlSpan.item)
+                        return@scrollSafeTapGestures
+                    }
                     val hashtag = annotated
                         .getStringAnnotations(TAG_HASHTAG_ANNOTATION, charOffset, charOffset)
                         .firstOrNull()

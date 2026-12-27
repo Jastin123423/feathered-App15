@@ -104,9 +104,11 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         IncomingCallCoordinator.onActivityStarted()
         com.unera.social.notifications.OfflineLocalNotificationManager.onAppOpened(this)
+        com.unera.social.data.StoryMusicEngine.onHostResumed()
     }
 
     override fun onStop() {
+        com.unera.social.data.StoryMusicEngine.onHostPaused()
         IncomingCallCoordinator.onActivityStopped()
         super.onStop()
     }
@@ -272,10 +274,17 @@ fun FeatheredApp(
         )
     }
 
+    var activeDirectBrowserUrl by remember { mutableStateOf<String?>(null) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         CompositionLocalProvider(
             LocalSmartNavigationController provides viewModel.navigationController,
-            com.unera.social.ui.components.LocalSocialTextActions provides socialTextActions
+            com.unera.social.ui.components.LocalSocialTextActions provides socialTextActions,
+            com.unera.social.ui.components.LocalDirectUrlOpener provides { url ->
+                if (com.unera.social.data.LinkPreviewService.isSafePublicHttpUrl(url)) {
+                    activeDirectBrowserUrl = url
+                }
+            }
         ) {
         ProvideScrollRestoration(controller = scrollRestorationController) {
         ScrollRestoration(
@@ -1779,6 +1788,16 @@ fun FeatheredApp(
     // Professional full-screen loader matching web ProfessionalLoader
     if (uiState.isAppLoading) {
         ProfessionalLoader()
+    }
+
+    // Direct No-Referrer In-App Browser (ensures Google Analytics reads Direct, not Referral or Social)
+    val directBrowserUrl = activeDirectBrowserUrl
+    if (directBrowserUrl != null) {
+        com.unera.social.ui.components.DirectInAppBrowserOverlay(
+            initialUrl = directBrowserUrl,
+            onClose = { activeDirectBrowserUrl = null },
+            modifier = Modifier.fillMaxSize()
+        )
     }
         }
         }

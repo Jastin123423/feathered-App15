@@ -42,7 +42,8 @@ object LinkPreviewService {
     private const val TAG = "LinkPreviewService"
     private const val BASE_URL = "https://featheredsocial.site"
     private const val CACHE_FILE_NAME = "feathered_link_previews.json"
-    private const val CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
+    private const val CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours for full feature-image previews
+    private const val FAVICON_ONLY_CACHE_TTL_MS = 10L * 60L * 1000L // 10 min for favicon-only fallbacks
     private const val MAX_CACHE_ENTRIES = 200
     private const val MAX_HTML_BYTES = 512 * 1024 // 512 KB cap
     private const val MAX_REDIRECT_HOPS = 4
@@ -249,7 +250,12 @@ object LinkPreviewService {
         if (url.isNullOrBlank()) return null
         val key = normalizeCacheKey(url)
         val entry = memoryCache[key] ?: return null
-        return if ((System.currentTimeMillis() - entry.savedAtMs) < CACHE_TTL_MS) {
+        val ttl = if (entry.preview.isFaviconOnly || entry.preview.image.isNullOrBlank()) {
+            FAVICON_ONLY_CACHE_TTL_MS
+        } else {
+            CACHE_TTL_MS
+        }
+        return if ((System.currentTimeMillis() - entry.savedAtMs) < ttl) {
             entry.preview
         } else {
             memoryCache.remove(key)
@@ -265,9 +271,11 @@ object LinkPreviewService {
     }
 
     /**
-     * Fetches link preview metadata with in-flight deduplication and 6h RAM+disk caching.
+     * Fetches link preview metadata with in-flight deduplication and RAM+disk caching.
      * Primary source: `GET https://featheredsocial.site/api/link-preview?url=ENCODED_URL`
-     * Secondary fallback: Hardened direct metadata extractor (only if backend route unavailable/errors).
+     * Secondary fallback / feature-image upgrade: If backend is unavailable OR only returned
+     * a web icon / empty image, runs the hardened direct metadata extractor to prioritize
+     * the page's real feature image before falling back to the web icon.
      */
     suspend fun fetchPreview(rawUrl: String): LinkPreview? {
         val cleanUrl = cleanExtractedUrl(rawUrl) ?: return null
@@ -284,8 +292,33 @@ object LinkPreviewService {
 
             val deferred = async(Dispatchers.IO) {
                 try {
-                    val result = fetchFromBackendEndpoint(cleanUrl)
-                        ?: fetchDirectlyWithSsrfProtection(cleanUrl)
+                    val backendResult = fetchFromBackendEndpoint(cleanUrl)
+                    val backendHasFeatureImage = backendResult != null &&
+                        !backendResult.isFaviconOnly &&
+                        !backendResult.image.isNullOrBlank() &&
+                        !isLikelyWebIconUrl(backendResult.image)
+
+                    val result = if (backendHasFeatureImage) {
+                        backendResult
+                    } else {
+                        val directResult = fetchDirectlyWithSsrfProtection(cleanUrl)
+                        val directHasFeatureImage = directResult != null &&
+                            !directResult.isFaviconOnly &&
+                            !directResult.image.isNullOrBlank() &&
+                            !isLikelyWebIconUrl(directResult.image)
+
+                        when {
+                            directHasFeatureImage && backendResult != null -> directResult!!.copy(
+                                title = directResult.title.ifBlank { backendResult.title },
+                                description = directResult.description.ifBlank { backendResult.description },
+                                siteName = directResult.siteName.ifBlank { backendResult.siteName }
+                            )
+                            directHasFeatureImage -> directResult
+                            backendResult != null -> backendResult
+                            else -> directResult
+                        }
+                    }
+
                     if (result != null) {
                         cachePreview(result)
                     }
@@ -472,10 +505,13 @@ object LinkPreviewService {
                         if (read <= 0) break
                         out.write(buf, 0, read)
                         total += read
-                        // Most metadata lives in <head>; stop reading once well past </head>
+                        // Only stop early after </head> if <head> already contains og:image or twitter:image
+                        // Otherwise continue streaming the body to find JSON-LD and featured article <img> tags.
                         if (total >= 32 * 1024) {
                             val snippet = out.toString("UTF-8")
                             if (snippet.contains("</head>", ignoreCase = true) &&
+                                (snippet.contains("og:image", ignoreCase = true) ||
+                                    snippet.contains("twitter:image", ignoreCase = true)) &&
                                 !snippet.contains("application/ld+json", ignoreCase = true)
                             ) {
                                 break
@@ -498,10 +534,16 @@ object LinkPreviewService {
     }
 
     /**
-     * Extracts exact website metadata strictly adhering to priority:
-     * Image: og:image -> twitter:image -> Schema.org JSON-LD image -> favicon
-     * Title: og:title -> twitter:title -> HTML <title>
-     * Description: og:description -> twitter:description -> HTML meta description
+     * Extracts exact website metadata strictly prioritizing the page's FEATURE IMAGE over web icons:
+     * Image priority:
+     *   1. og:image / og:image:secure_url / og:image:url (non-icon candidates first)
+     *   2. twitter:image / twitter:image:src (non-icon candidates first)
+     *   3. Schema.org JSON-LD primary content image (Article / WebPage primaryImageOfPage / Product / VideoObject)
+     *   4. Explicit HTML featured image hints (<link rel="image_src">, <meta itemprop="image">, <meta name="thumbnail">, preload image)
+     *   5. Featured / hero <img> inside <article>, <main>, <figure>, or <body> (e.g. wp-post-image, large hero photo)
+     *   6. Fallback to website icon (apple-touch-icon / favicon) ONLY when no feature image exists.
+     * Title: og:title -> twitter:title -> HTML <title> -> Schema.org title
+     * Description: og:description -> twitter:description -> HTML meta description -> Schema.org description
      * Site name: og:site_name -> website domain
      */
     internal fun parseMetadataFromHtml(
@@ -511,28 +553,41 @@ object LinkPreviewService {
     ): LinkPreview? {
         if (html.isBlank()) return null
 
-        val metaByKey = extractMetaTags(html)
+        val metaLists = extractMetaTagLists(html)
+        val metaByKey = metaLists.mapValues { it.value.first() }
         val schema = extractSchemaOrgMetadata(html)
 
-        val ogImage = firstNonBlank(
-            metaByKey["og:image:secure_url"],
-            metaByKey["og:image"],
-            metaByKey["og:image:url"]
-        )
-        val twitterImage = firstNonBlank(
-            metaByKey["twitter:image"],
-            metaByKey["twitter:image:src"]
-        )
-        val schemaImage = schema.image
-        val favicon = extractFaviconUrl(html, finalUrl) ?: buildRootFaviconUrl(finalUrl)
+        // Collect all feature-image candidates in strict priority order
+        val rawCandidates = buildList {
+            metaLists["og:image:secure_url"]?.forEach { add(it) }
+            metaLists["og:image"]?.forEach { add(it) }
+            metaLists["og:image:url"]?.forEach { add(it) }
+            metaLists["twitter:image"]?.forEach { add(it) }
+            metaLists["twitter:image:src"]?.forEach { add(it) }
+            schema.primaryImage?.let { add(it) }
+            extractLinkImageHints(html, finalUrl).forEach { add(it) }
+            metaLists["image"]?.forEach { add(it) } // <meta itemprop="image">
+            metaLists["thumbnail"]?.forEach { add(it) }
+            schema.secondaryImage?.let { add(it) }
+            extractFeaturedBodyImage(html, finalUrl)?.let { add(it) }
+        }
 
-        val rawPrimaryImage = firstNonBlank(ogImage, twitterImage, schemaImage)
-        val resolvedPrimaryImage = rawPrimaryImage
-            ?.let { resolveUrl(finalUrl, it) }
-            ?.takeIf { isSafePublicHttpUrl(it) }
+        val resolvedCandidates = rawCandidates.mapNotNull { candidate ->
+            resolveUrl(finalUrl, candidate)?.takeIf { isSafePublicHttpUrl(it) }
+        }.distinct()
 
-        val finalImage = resolvedPrimaryImage ?: favicon?.takeIf { isSafePublicHttpUrl(it) }
-        val isFaviconOnly = resolvedPrimaryImage == null && finalImage != null
+        // Strictly prioritize a real feature image (not a favicon / site icon)
+        val bestFeatureImage = resolvedCandidates.firstOrNull { !isLikelyWebIconUrl(it) }
+
+        // Only fall back to a web icon when NO real feature image exists on the page
+        val webIconFallback = firstNonBlank(
+            extractFaviconUrl(html, finalUrl),
+            resolvedCandidates.firstOrNull { isLikelyWebIconUrl(it) },
+            buildRootFaviconUrl(finalUrl)
+        )?.takeIf { isSafePublicHttpUrl(it) }
+
+        val finalImage = bestFeatureImage ?: webIconFallback
+        val isFaviconOnly = bestFeatureImage == null && finalImage != null
 
         val htmlTitle = extractHtmlTitle(html)
         val title = firstNonBlank(
@@ -569,8 +624,49 @@ object LinkPreviewService {
         )
     }
 
-    private fun extractMetaTags(html: String): Map<String, String> {
-        val result = LinkedHashMap<String, String>()
+    /**
+     * Detects URLs that represent small website icons / favicons / WordPress site-icons
+     * rather than full article or page feature images.
+     */
+    internal fun isLikelyWebIconUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val lower = rawUrl.trim().lowercase(Locale.ROOT)
+        val pathOnly = lower.substringBefore('?').substringBefore('#')
+
+        if (pathOnly.endsWith(".ico")) return true
+        if (lower.contains("favicon") ||
+            lower.contains("apple-touch-icon") ||
+            lower.contains("android-chrome") ||
+            lower.contains("mstile-") ||
+            lower.contains("safari-pinned-tab") ||
+            lower.contains("site-icon") ||
+            lower.contains("site_icon") ||
+            lower.contains("web-app-manifest-") ||
+            lower.contains("/icons/favicon") ||
+            lower.contains("/favicons/")
+        ) {
+            return true
+        }
+        // WordPress Site Icon cropped square thumbnails (e.g. cropped-logo-32x32.png, 180x180, 192x192, 270x270)
+        if (Regex("""cropped-[^/]*-(?:32x32|48x48|64x64|96x96|128x128|150x150|180x180|192x192|270x270)\.""").containsMatchIn(pathOnly)) {
+            return true
+        }
+        // Tiny explicit pixel dimensions in path or query
+        if (Regex("""(?:^|[/_\-.])(?:16x16|24x24|32x32|48x48|64x64)(?:[/_\-.]|$)""").containsMatchIn(pathOnly)) {
+            return true
+        }
+        if (Regex("""[?&](?:w|width|s|size)=(?:16|24|32|48|64)(?:&|$)""").containsMatchIn(lower)) {
+            return true
+        }
+        // SVG files named icon/logo are usually vector icons rather than featured photos
+        if (pathOnly.endsWith(".svg") && (pathOnly.contains("icon") || pathOnly.contains("logo"))) {
+            return true
+        }
+        return false
+    }
+
+    private fun extractMetaTagLists(html: String): Map<String, MutableList<String>> {
+        val result = LinkedHashMap<String, MutableList<String>>()
         val metaTagRegex = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
         val attrRegex = Regex(
             """([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
@@ -578,7 +674,7 @@ object LinkPreviewService {
 
         for (tagMatch in metaTagRegex.findAll(html)) {
             val tag = tagMatch.value
-            var key: String? = null
+            val keys = mutableListOf<String>()
             var content: String? = null
             for (attr in attrRegex.findAll(tag)) {
                 val name = attr.groupValues[1].lowercase(Locale.ROOT)
@@ -587,8 +683,8 @@ object LinkPreviewService {
                 }
                 when (name) {
                     "property", "name", "itemprop" -> {
-                        if (key == null && value.isNotBlank()) {
-                            key = value.trim().lowercase(Locale.ROOT)
+                        if (value.isNotBlank()) {
+                            keys.add(value.trim().lowercase(Locale.ROOT))
                         }
                     }
                     "content" -> {
@@ -598,15 +694,19 @@ object LinkPreviewService {
                     }
                 }
             }
-            if (!key.isNullOrBlank() && !content.isNullOrBlank() && !result.containsKey(key)) {
-                result[key!!] = content!!
+            if (keys.isNotEmpty() && !content.isNullOrBlank()) {
+                for (k in keys) {
+                    val list = result.getOrPut(k) { mutableListOf() }
+                    if (content !in list) list.add(content!!)
+                }
             }
         }
         return result
     }
 
     private data class SchemaMetadata(
-        val image: String? = null,
+        val primaryImage: String? = null,
+        val secondaryImage: String? = null,
         val title: String? = null,
         val description: String? = null
     )
@@ -616,32 +716,105 @@ object LinkPreviewService {
             """<script\b[^>]*type\s*=\s*["']application/ld\+json["'][^>]*>([\s\S]*?)</script>""",
             RegexOption.IGNORE_CASE
         )
-        var bestImage: String? = null
+        var primaryImage: String? = null
+        var secondaryImage: String? = null
         var bestTitle: String? = null
         var bestDesc: String? = null
 
-        fun inspectJsonNode(node: Any?) {
+        val primaryContentTypes = setOf(
+            "article", "newsarticle", "blogposting", "reportagearticle", "techarticle",
+            "webpage", "itempage", "product", "videoobject", "recipe", "event",
+            "course", "creativework", "socialmediaposting", "liveblogposting"
+        )
+        val nonContentTypes = setOf("organization", "person", "website", "breadcrumblist")
+
+        fun collectImageObjectsById(node: Any?, out: MutableMap<String, String>) {
             when (node) {
                 is JSONObject -> {
-                    if (bestImage == null) {
-                        bestImage = extractSchemaImageField(node.opt("image"))
-                            ?: extractSchemaImageField(node.opt("thumbnailUrl"))
+                    val id = node.optString("@id").takeIf { it.isNotBlank() && it != "null" }
+                    val url = firstNonBlank(
+                        node.optString("url").takeIf { it.isNotBlank() && it != "null" },
+                        node.optString("contentUrl").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                    if (id != null && url != null) {
+                        out[id] = url
                     }
-                    if (bestTitle == null) {
+                    val graph = node.optJSONArray("@graph")
+                    if (graph != null) collectImageObjectsById(graph, out)
+                }
+                is JSONArray -> {
+                    for (i in 0 until minOf(node.length(), 25)) {
+                        collectImageObjectsById(node.opt(i), out)
+                    }
+                }
+            }
+        }
+
+        fun resolveRefOrImage(value: Any?, imageById: Map<String, String>): String? {
+            if (value is JSONObject) {
+                val refId = value.optString("@id").takeIf { it.isNotBlank() && it != "null" }
+                if (refId != null && value.optString("url").isBlank() && value.optString("contentUrl").isBlank()) {
+                    imageById[refId]?.let { return it }
+                }
+            }
+            return extractSchemaImageField(value)
+        }
+
+        fun extractTypeNames(obj: JSONObject): Set<String> {
+            val raw = obj.opt("@type") ?: return emptySet()
+            return when (raw) {
+                is String -> setOf(raw.lowercase(Locale.ROOT))
+                is JSONArray -> (0 until raw.length())
+                    .mapNotNull { raw.optString(it)?.takeIf { s -> s.isNotBlank() }?.lowercase(Locale.ROOT) }
+                    .toSet()
+                else -> emptySet()
+            }
+        }
+
+        fun inspectJsonNode(node: Any?, imageById: Map<String, String>) {
+            when (node) {
+                is JSONObject -> {
+                    val types = extractTypeNames(node)
+                    val isPrimaryContent = types.any { it in primaryContentTypes }
+                    val isOrgOrSite = types.isNotEmpty() && types.all { it in nonContentTypes }
+
+                    val primaryFieldImg = resolveRefOrImage(node.opt("primaryImageOfPage"), imageById)
+                    val nodeImg = resolveRefOrImage(node.opt("image"), imageById)
+                        ?: resolveRefOrImage(node.opt("thumbnailUrl"), imageById)
+
+                    if (primaryImage == null) {
+                        val candidate = when {
+                            primaryFieldImg != null && !isLikelyWebIconUrl(primaryFieldImg) -> primaryFieldImg
+                            isPrimaryContent && nodeImg != null && !isLikelyWebIconUrl(nodeImg) -> nodeImg
+                            else -> null
+                        }
+                        if (candidate != null) primaryImage = candidate
+                    }
+
+                    if (secondaryImage == null && !isOrgOrSite && nodeImg != null && !isLikelyWebIconUrl(nodeImg)) {
+                        // Skip ImageObject nodes explicitly marked as site logo (#logo)
+                        val nodeId = node.optString("@id").lowercase(Locale.ROOT)
+                        if (!nodeId.contains("logo") && !nodeId.contains("favicon")) {
+                            secondaryImage = nodeImg
+                        }
+                    }
+
+                    if (bestTitle == null && !isOrgOrSite) {
                         bestTitle = firstNonBlank(
                             node.optString("headline").takeIf { it.isNotBlank() && it != "null" },
                             node.optString("name").takeIf { it.isNotBlank() && it != "null" }
                         )
                     }
-                    if (bestDesc == null) {
+                    if (bestDesc == null && !isOrgOrSite) {
                         bestDesc = node.optString("description").takeIf { it.isNotBlank() && it != "null" }
                     }
+
                     val graph = node.optJSONArray("@graph")
-                    if (graph != null) inspectJsonNode(graph)
+                    if (graph != null) inspectJsonNode(graph, imageById)
                 }
                 is JSONArray -> {
-                    for (i in 0 until minOf(node.length(), 10)) {
-                        inspectJsonNode(node.opt(i))
+                    for (i in 0 until minOf(node.length(), 25)) {
+                        inspectJsonNode(node.opt(i), imageById)
                     }
                 }
             }
@@ -651,28 +824,212 @@ object LinkPreviewService {
             val rawJson = match.groupValues[1].trim()
             if (rawJson.isBlank()) continue
             runCatching {
-                when {
-                    rawJson.startsWith("{") -> inspectJsonNode(JSONObject(rawJson))
-                    rawJson.startsWith("[") -> inspectJsonNode(JSONArray(rawJson))
+                val parsed: Any? = when {
+                    rawJson.startsWith("{") -> JSONObject(rawJson)
+                    rawJson.startsWith("[") -> JSONArray(rawJson)
+                    else -> null
+                }
+                if (parsed != null) {
+                    val imageById = HashMap<String, String>()
+                    collectImageObjectsById(parsed, imageById)
+                    inspectJsonNode(parsed, imageById)
                 }
             }
-            if (bestImage == null) {
-                // Resilient fallback for JSON-LD blocks with minor syntax quirks (e.g., trailing commas)
-                val directImg = Regex(
-                    """"(?:image|thumbnailUrl)"\s*:\s*(?:\{\s*[^}]*"(?:url|contentUrl)"\s*:\s*"([^"]+)"|\[\s*"([^"]+)"|"([^"]+)")""",
+            if (primaryImage == null && secondaryImage == null) {
+                val directImgRegex = Regex(
+                    """"(?:primaryImageOfPage|image|thumbnailUrl)"\s*:\s*(?:\{\s*[^}]*"(?:url|contentUrl)"\s*:\s*"([^"]+)"|\[\s*"([^"]+)"|"([^"]+)")""",
                     RegexOption.IGNORE_CASE
-                ).find(rawJson)
-                if (directImg != null) {
-                    bestImage = listOf(
+                )
+                for (directImg in directImgRegex.findAll(rawJson)) {
+                    val candidate = listOf(
                         directImg.groupValues[1],
                         directImg.groupValues[2],
                         directImg.groupValues[3]
                     ).firstOrNull { it.isNotBlank() }?.replace("\\/", "/")
+                    if (candidate != null && !isLikelyWebIconUrl(candidate)) {
+                        secondaryImage = candidate
+                        break
+                    }
+                }
+                if (secondaryImage == null) {
+                    val imageObjectRegex = Regex(
+                        """"@type"\s*:\s*"ImageObject"[\s\S]{0,400}?"(?:url|contentUrl)"\s*:\s*"([^"]+)"""",
+                        RegexOption.IGNORE_CASE
+                    )
+                    for (imgObj in imageObjectRegex.findAll(rawJson)) {
+                        val block = imgObj.value.lowercase(Locale.ROOT)
+                        if (block.contains("#logo") || block.contains("favicon")) continue
+                        val candidate = imgObj.groupValues[1].replace("\\/", "/")
+                        if (candidate.isNotBlank() && !isLikelyWebIconUrl(candidate)) {
+                            primaryImage = candidate
+                            break
+                        }
+                    }
                 }
             }
-            if (bestImage != null && bestTitle != null && bestDesc != null) break
+            if (primaryImage != null && bestTitle != null && bestDesc != null) break
         }
-        return SchemaMetadata(image = bestImage, title = bestTitle, description = bestDesc)
+        return SchemaMetadata(
+            primaryImage = primaryImage,
+            secondaryImage = secondaryImage,
+            title = bestTitle,
+            description = bestDesc
+        )
+    }
+
+    private fun extractLinkImageHints(html: String, baseUrl: String): List<String> {
+        val results = mutableListOf<String>()
+        val linkRegex = Regex("""<link\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val attrRegex = Regex(
+            """([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+        )
+        for (match in linkRegex.findAll(html)) {
+            var rel = ""
+            var asAttr = ""
+            var href = ""
+            for (attr in attrRegex.findAll(match.value)) {
+                val name = attr.groupValues[1].lowercase(Locale.ROOT)
+                val value = attr.groupValues[2].ifEmpty {
+                    attr.groupValues[3].ifEmpty { attr.groupValues[4] }
+                }
+                when (name) {
+                    "rel" -> rel = value.lowercase(Locale.ROOT)
+                    "as" -> asAttr = value.lowercase(Locale.ROOT)
+                    "href" -> href = value.trim()
+                }
+            }
+            if (href.isBlank()) continue
+            val isImageSrc = rel.split(Regex("""\s+""")).any { it == "image_src" }
+            val isPreloadHero = rel.contains("preload") && asAttr == "image"
+            if (isImageSrc || isPreloadHero) {
+                val resolved = resolveUrl(baseUrl, href)
+                if (resolved != null && !isLikelyWebIconUrl(resolved) && resolved !in results) {
+                    results.add(resolved)
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * Scans the HTML body for the strongest featured / hero <img> when Open Graph / Twitter / Schema
+     * tags are missing or only specify an icon. Strictly ignores icons, logos, avatars, badges, and tiny pixels.
+     */
+    private fun extractFeaturedBodyImage(html: String, baseUrl: String): String? {
+        // Prefer searching inside <article> or <main> first, then fall back to full document
+        val scopedSections = buildList {
+            Regex("""<article\b[^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let { add(it to 40) }
+            Regex("""<main\b[^>]*>([\s\S]*?)</main>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let { add(it to 25) }
+            Regex("""<figure\b[^>]*>([\s\S]*?)</figure>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1)?.let { add(it to 20) }
+            add(html to 0)
+        }
+
+        val imgRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+        val attrRegex = Regex(
+            """([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+        )
+
+        var bestUrl: String? = null
+        var bestScore = Int.MIN_VALUE
+
+        for ((sectionHtml, sectionBoost) in scopedSections) {
+            var inspected = 0
+            for (match in imgRegex.findAll(sectionHtml)) {
+                if (++inspected > 60) break
+                val attrs = HashMap<String, String>()
+                for (attr in attrRegex.findAll(match.value)) {
+                    val name = attr.groupValues[1].lowercase(Locale.ROOT)
+                    val value = attr.groupValues[2].ifEmpty {
+                        attr.groupValues[3].ifEmpty { attr.groupValues[4] }
+                    }.trim()
+                    if (value.isNotBlank()) attrs[name] = value
+                }
+
+                val candidateSrc = firstNonBlank(
+                    attrs["data-full-src"],
+                    attrs["data-large-file"],
+                    attrs["data-orig-file"],
+                    attrs["data-lazy-src"],
+                    attrs["data-src"],
+                    attrs["data-original"],
+                    pickLargestFromSrcset(attrs["srcset"] ?: attrs["data-srcset"]),
+                    attrs["src"]
+                ) ?: continue
+
+                val lowerSrc = candidateSrc.lowercase(Locale.ROOT)
+                if (lowerSrc.startsWith("data:") || lowerSrc.startsWith("blob:")) continue
+
+                val resolved = resolveUrl(baseUrl, candidateSrc) ?: continue
+                if (!isSafePublicHttpUrl(resolved) || isLikelyWebIconUrl(resolved)) continue
+
+                val resolvedPath = resolved.lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+                if (resolvedPath.endsWith(".svg") || resolvedPath.endsWith(".ico")) continue
+
+                val width = attrs["width"]?.filter { it.isDigit() }?.toIntOrNull()
+                val height = attrs["height"]?.filter { it.isDigit() }?.toIntOrNull()
+                if ((width != null && width in 1..199) || (height != null && height in 1..119)) {
+                    continue
+                }
+
+                val metaText = "${attrs["class"].orEmpty()} ${attrs["id"].orEmpty()} ${attrs["alt"].orEmpty()} $resolvedPath"
+                    .lowercase(Locale.ROOT)
+                if (Regex("""\b(avatar|gravatar|logo|brand|favicon|emoji|smiley|badge|spinner|loader|pixel|spacer|tracking|advert|ad-banner|doubleclick)\b""")
+                        .containsMatchIn(metaText)
+                ) {
+                    continue
+                }
+
+                var score = sectionBoost
+                if (Regex("""(wp-post-image|featured|post-thumbnail|hero|article-image|cover|lead-image|entry-image|attachment-full|attachment-large)""")
+                        .containsMatchIn(metaText)
+                ) {
+                    score += 60
+                }
+                if (attrs["fetchpriority"]?.equals("high", ignoreCase = true) == true) {
+                    score += 30
+                }
+                if (width != null && width >= 600) score += 35
+                else if (width != null && width >= 400) score += 20
+                if (height != null && height >= 300) score += 15
+                if (resolvedPath.endsWith(".jpg") || resolvedPath.endsWith(".jpeg") || resolvedPath.endsWith(".webp")) {
+                    score += 10
+                }
+                // Slight preference for earlier images in the main content
+                score -= (inspected / 4)
+
+                if (score > bestScore) {
+                    bestScore = score
+                    bestUrl = resolved
+                }
+            }
+            if (bestUrl != null && bestScore >= 40) break
+        }
+        return bestUrl
+    }
+
+    private fun pickLargestFromSrcset(srcset: String?): String? {
+        if (srcset.isNullOrBlank()) return null
+        var bestUrl: String? = null
+        var bestWeight = -1
+        for (entry in srcset.split(',')) {
+            val parts = entry.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+            if (parts.isEmpty()) continue
+            val url = parts[0]
+            val descriptor = parts.getOrNull(1)?.lowercase(Locale.ROOT).orEmpty()
+            val weight = when {
+                descriptor.endsWith("w") -> descriptor.dropLast(1).toIntOrNull() ?: 0
+                descriptor.endsWith("x") -> ((descriptor.dropLast(1).toFloatOrNull() ?: 1f) * 400).toInt()
+                else -> 1
+            }
+            if (weight > bestWeight) {
+                bestWeight = weight
+                bestUrl = url
+            }
+        }
+        return bestUrl
     }
 
     private fun extractSchemaImageField(value: Any?): String? {
@@ -733,7 +1090,7 @@ object LinkPreviewService {
         return appleTouchIcon ?: standardIcon
     }
 
-    private fun buildRootFaviconUrl(url: String): String? {
+    fun buildRootFaviconUrl(url: String): String? {
         return try {
             val uri = URI(url)
             val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
@@ -741,6 +1098,44 @@ object LinkPreviewService {
             "$scheme://$host/favicon.ico"
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Strips social/referral campaign tracking query parameters (utm_*, fbclid, igshid, etc.)
+     * while preserving all functional parameters and URL fragments so destination websites'
+     * Google Analytics classifies visits opened from FEATHERED as Direct ((direct) / (none)).
+     */
+    fun prepareDirectAnalyticsUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!isSafePublicHttpUrl(trimmed)) return trimmed
+        return try {
+            val uri = URI(trimmed)
+            val rawQuery = uri.rawQuery
+            if (rawQuery.isNullOrBlank()) return trimmed
+
+            val blockedParams = setOf(
+                "utm_source", "utm_medium", "utm_campaign", "utm_term",
+                "utm_content", "utm_id", "utm_source_platform", "utm_creative_format",
+                "utm_marketing_tactic", "fbclid", "igshid", "twclid"
+            )
+            val keptPairs = rawQuery.split('&').filter { pair ->
+                if (pair.isBlank()) return@filter false
+                val key = pair.substringBefore('=').lowercase(Locale.ROOT)
+                key !in blockedParams
+            }
+            val newQuery = keptPairs.joinToString("&").ifBlank { null }
+
+            val base = buildString {
+                append(uri.scheme).append("://")
+                append(uri.rawAuthority)
+                append(uri.rawPath.orEmpty())
+                if (newQuery != null) append('?').append(newQuery)
+                if (!uri.rawFragment.isNullOrBlank()) append('#').append(uri.rawFragment)
+            }
+            base
+        } catch (_: Exception) {
+            trimmed
         }
     }
 
@@ -859,7 +1254,7 @@ object LinkPreviewService {
 
         val isFaviconOnly = obj.optBoolean("is_favicon_only", false) ||
             obj.optBoolean("isFaviconOnly", false) ||
-            (image != null && (image.endsWith(".ico", ignoreCase = true) || image.contains("favicon", ignoreCase = true)))
+            isLikelyWebIconUrl(image)
 
         if (title.isBlank() && description.isBlank() && image.isNullOrBlank()) return null
 

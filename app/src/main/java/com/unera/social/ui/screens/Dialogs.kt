@@ -10,6 +10,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -54,10 +57,15 @@ import com.unera.social.ui.components.AnimatedPostBackground
 import com.unera.social.ui.components.CommentActionLoaderOverlay
 import com.unera.social.ui.components.CommentActionModal
 import com.unera.social.ui.components.FeatheredAvatar
+import com.unera.social.ui.components.Feeling3DIcon
+import com.unera.social.ui.components.POST_FEELING_OPTIONS
+import com.unera.social.ui.components.PostFeelingInlineRow
 import com.unera.social.ui.components.RemoteImageBackgroundLayer
 import com.unera.social.ui.components.TextPostBackgroundTemplate
 import com.unera.social.ui.components.VerifiedBadge
 import com.unera.social.ui.components.commentBubbleBackgroundColor
+import com.unera.social.ui.components.rememberReactionGifLoader
+import com.unera.social.ui.components.resolvePostFeeling
 import com.unera.social.ui.navigation.CoordinatedDestinationReveal
 import com.unera.social.ui.navigation.DestinationType
 import com.unera.social.ui.theme.*
@@ -90,10 +98,7 @@ val CREATE_POST_BACKGROUNDS = listOf(
     BackgroundColorOption("fire", "Fire", listOf(Color(0xFFF6D365), Color(0xFFFDA085)), "linear-gradient(120deg, #f6d365 0%, #fda085 100%)")
 )
 
-val POST_FEELINGS = listOf(
-    "Happy 😊", "Blessed ✨", "Loved ❤️", "Sad 😢", "Excited 🚀",
-    "Thankful 🙏", "Crazy 😜", "Tired 😴", "Cool 😎", "Relaxed 😌"
-)
+val POST_FEELINGS = POST_FEELING_OPTIONS.map { it.wireValue }
 
 val NEARBY_LOCATIONS = listOf(
     "Dar es Salaam, Tanzania", "Zanzibar, Tanzania", "Arusha, Tanzania",
@@ -140,10 +145,12 @@ fun CreatePostModal(
     var textFontStyle by remember { mutableStateOf("sans") }
     var textIsBold by remember { mutableStateOf(true) }
     var selectedFeeling by remember { mutableStateOf<String?>(null) }
+    var feelingSearchQuery by remember { mutableStateOf("") }
     var selectedLocation by remember { mutableStateOf<String?>(null) }
     var locationQuery by remember { mutableStateOf("") }
     var taggedUsers by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var tagSearchQuery by remember { mutableStateOf("") }
+    val reactionGifLoader = rememberReactionGifLoader()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia()
@@ -184,7 +191,7 @@ fun CreatePostModal(
     }
 
     val hasActiveBackground = (activeRemoteBackground != null) || (activeBackground != null && activeBackground?.id != "none")
-    val canPost = content.isNotBlank() || mediaUrls.isNotEmpty() || hasActiveBackground
+    val canPost = content.isNotBlank() || mediaUrls.isNotEmpty() || hasActiveBackground || !selectedFeeling.isNullOrBlank()
 
     // Automatic link detection & debounced Facebook-style metadata preview
     val detectedUrl = remember(content) {
@@ -286,7 +293,7 @@ fun CreatePostModal(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Post with",
+                                text = "Recommend",
                                 fontSize = 20.sp,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
@@ -311,7 +318,7 @@ fun CreatePostModal(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Normal
                             ),
-                            placeholder = { Text("Search friends…", color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
+                            placeholder = { Text("Search people to recommend…", color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = AppColors.textSecondary) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -374,7 +381,17 @@ fun CreatePostModal(
                 }
 
                 CreatePostView.FEELING -> {
-                    // Feeling Sub-view
+                    // 3D Feeling/Activity Sub-view
+                    val parsedCurrentFeeling = remember(selectedFeeling) { resolvePostFeeling(selectedFeeling) }
+                    val filteredFeelings = remember(feelingSearchQuery) {
+                        val q = feelingSearchQuery.trim()
+                        if (q.isBlank()) POST_FEELING_OPTIONS
+                        else POST_FEELING_OPTIONS.filter { opt ->
+                            opt.label.contains(q, ignoreCase = true) ||
+                                opt.aliases.any { it.contains(q, ignoreCase = true) }
+                        }
+                    }
+
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
@@ -397,39 +414,117 @@ fun CreatePostModal(
                                 fontSize = 20.sp,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AppColors.headerText
+                                color = AppColors.headerText,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (selectedFeeling != null) {
+                                TextButton(onClick = {
+                                    selectedFeeling = null
+                                    view = CreatePostView.MAIN
+                                }) {
+                                    Text(
+                                        text = "Clear",
+                                        color = if (AppColors.isLight) Color.White else AppColors.primaryBlue,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                            }
                         }
 
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize().padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        OutlinedTextField(
+                            value = feelingSearchQuery,
+                            onValueChange = { feelingSearchQuery = it },
+                            textStyle = LocalTextStyle.current.copy(
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Normal
+                            ),
+                            placeholder = { Text("Search feelings…", color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = AppColors.textSecondary) },
+                            trailingIcon = {
+                                if (feelingSearchQuery.isNotBlank()) {
+                                    IconButton(onClick = { feelingSearchQuery = "" }) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Clear", tint = AppColors.textSecondary)
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = AppColors.bgInput,
+                                unfocusedContainerColor = AppColors.bgInput,
+                                focusedTextColor = AppColors.textPrimary,
+                                unfocusedTextColor = AppColors.textPrimary,
+                                focusedBorderColor = AppColors.primaryBlue,
+                                unfocusedBorderColor = AppColors.border
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true
+                        )
+
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            contentPadding = PaddingValues(bottom = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(POST_FEELINGS) { feel ->
-                                val isSel = selectedFeeling == feel
+                            gridItems(filteredFeelings, key = { it.id }) { option ->
+                                val isSel = parsedCurrentFeeling?.option?.id == option.id
                                 Card(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isSel) AppColors.primaryBlue else AppColors.bgCard
                                     ),
-                                    border = BorderStroke(1.dp, if (isSel) AppColors.primaryBlue else AppColors.border),
+                                    border = BorderStroke(
+                                        width = if (isSel) 1.5.dp else 1.dp,
+                                        color = if (isSel) AppColors.primaryBlue else AppColors.border
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .testTag("feeling_option_${option.id}")
                                         .clickable {
-                                            selectedFeeling = if (isSel) null else feel
+                                            selectedFeeling = if (isSel) null else option.wireValue
+                                            feelingSearchQuery = ""
                                             view = CreatePostView.MAIN
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSel) Color.White.copy(alpha = 0.16f)
+                                                    else option.accentColor.copy(alpha = 0.12f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Feeling3DIcon(
+                                                feeling = option,
+                                                size = 34.dp,
+                                                gifLoader = reactionGifLoader
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
                                         Text(
-                                            text = feel,
-                                            fontSize = 17.sp,
+                                            text = option.label,
+                                            fontSize = 15.5.sp,
                                             fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isSel) Color.White else AppColors.textPrimary
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSel) Color.White else AppColors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                     }
                                 }
@@ -439,7 +534,7 @@ fun CreatePostModal(
                 }
 
                 CreatePostView.LOCATION -> {
-                    // Location Sub-view
+                    // Locate Sub-view
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
@@ -458,12 +553,27 @@ fun CreatePostModal(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Search Location",
+                                text = "Locate",
                                 fontSize = 20.sp,
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AppColors.headerText
+                                color = AppColors.headerText,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (selectedLocation != null) {
+                                TextButton(onClick = {
+                                    selectedLocation = null
+                                    view = CreatePostView.MAIN
+                                }) {
+                                    Text(
+                                        text = "Clear",
+                                        color = if (AppColors.isLight) Color.White else AppColors.primaryBlue,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp
+                                    )
+                                }
+                            }
                         }
 
                         OutlinedTextField(
@@ -473,7 +583,7 @@ fun CreatePostModal(
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Normal
                             ),
-                            placeholder = { Text("Where are you?", color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
+                            placeholder = { Text("Search a location…", color = AppColors.textSecondary, fontFamily = InterFontFamily, fontWeight = FontWeight.Normal) },
                             leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = Color(0xFFF02849)) },
                             trailingIcon = {
                                 if (locationQuery.isNotBlank()) {
@@ -648,41 +758,62 @@ fun CreatePostModal(
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                            Text(
-                                                text = currentUser.name,
-                                                fontFamily = InterFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 21.sp,
-                                                color = AppColors.textPrimary
+                                        Text(
+                                            text = currentUser.name,
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 21.sp,
+                                            color = AppColors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        if (selectedFeeling != null) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            PostFeelingInlineRow(
+                                                rawFeeling = selectedFeeling,
+                                                iconSize = 20.dp,
+                                                fontSize = 14.sp,
+                                                prefixColor = AppColors.textSecondary,
+                                                labelColor = AppColors.textPrimary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable { view = CreatePostView.FEELING }
+                                                    .padding(vertical = 1.dp)
+                                                    .testTag("composer_selected_feeling")
                                             )
-                                            if (selectedFeeling != null) {
-                                                Text(
-                                                    text = " is feeling $selectedFeeling",
-                                                    fontSize = 14.sp,
-                                                    fontFamily = InterFontFamily,
-                                                    fontWeight = FontWeight.Normal,
-                                                    color = AppColors.textBody
-                                                )
-                                            }
                                         }
 
                                         if (selectedLocation != null || taggedUsers.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 if (selectedLocation != null) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.LocationOn,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFF02849),
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(3.dp))
                                                     Text(
-                                                        text = "in ${selectedLocation?.substringBefore(",")}",
-                                                        fontSize = 12.sp,
+                                                        text = selectedLocation?.substringBefore(",") ?: "",
+                                                        fontSize = 12.5.sp,
                                                         fontFamily = InterFontFamily,
-                                                        fontWeight = FontWeight.Normal,
+                                                        fontWeight = FontWeight.Medium,
                                                         color = AppColors.textSecondary
                                                     )
                                                 }
                                                 if (taggedUsers.isNotEmpty()) {
                                                     if (selectedLocation != null) Text(" • ", color = AppColors.textSecondary, fontSize = 12.sp, fontFamily = InterFontFamily)
+                                                    val firstRecName = allUsers.firstOrNull { it.id in taggedUsers }?.name
+                                                    val recSummary = when {
+                                                        taggedUsers.size == 1 && !firstRecName.isNullOrBlank() -> "recommending $firstRecName"
+                                                        taggedUsers.size > 1 && !firstRecName.isNullOrBlank() -> "recommending $firstRecName & ${taggedUsers.size - 1} other${if (taggedUsers.size - 1 > 1) "s" else ""}"
+                                                        else -> "recommending ${taggedUsers.size} ${if (taggedUsers.size == 1) "person" else "people"}"
+                                                    }
                                                     Text(
-                                                        text = "with ${taggedUsers.size} other${if (taggedUsers.size > 1) "s" else ""}",
-                                                        fontSize = 12.sp,
+                                                        text = recSummary,
+                                                        fontSize = 12.5.sp,
                                                         fontFamily = InterFontFamily,
                                                         color = AppColors.primaryBlue,
                                                         fontWeight = FontWeight.SemiBold
@@ -1726,27 +1857,32 @@ fun CreatePostModal(
                                         }
                                     )
 
-                                    // 3. Post with
+                                    // 3. Recommend (formerly Post with)
                                     CreatePostOptionRow(
                                         icon = Icons.Default.PersonAdd,
                                         iconTint = Color(0xFF1877F2),
-                                        label = "Post with",
+                                        label = "Recommend",
+                                        badgeText = if (taggedUsers.isNotEmpty()) "${taggedUsers.size}" else null,
+                                        testTag = "create_post_recommend_row",
                                         onClick = { view = CreatePostView.TAG }
                                     )
 
-                                    // 4. Feeling/activity
-                                    CreatePostOptionRow(
-                                        icon = Icons.Default.Mood,
-                                        iconTint = Color(0xFFF7B928),
-                                        label = "Feeling/activity",
+                                    // 4. Feeling/activity (with 3D emoji icon)
+                                    val activeFeelingOption = remember(selectedFeeling) { resolvePostFeeling(selectedFeeling) }
+                                    CreatePostFeelingOptionRow(
+                                        selectedFeeling = activeFeelingOption?.option,
+                                        selectedLabel = activeFeelingOption?.label,
+                                        gifLoader = reactionGifLoader,
                                         onClick = { view = CreatePostView.FEELING }
                                     )
 
-                                    // 5. Check in
+                                    // 5. Locate (formerly Check in)
                                     CreatePostOptionRow(
                                         icon = Icons.Default.LocationOn,
                                         iconTint = Color(0xFFF02849),
-                                        label = "Check in",
+                                        label = "Locate",
+                                        badgeText = selectedLocation?.substringBefore(","),
+                                        testTag = "create_post_locate_row",
                                         onClick = { view = CreatePostView.LOCATION }
                                     )
 
@@ -1776,6 +1912,13 @@ fun CreatePostModal(
                                     if (canPost) {
                                         val resolvedType = if (mediaUrls.isNotEmpty()) (if (isVideoMedia) "video" else "image") else null
                                         val backgroundStyleValue = if (mediaUrls.isNotEmpty()) null else buildFinalBackgroundStyle()
+                                        val mentionedIds = com.unera.social.data.SocialEntityParser.resolveMentionedUserIds(
+                                            text = content,
+                                            knownUsers = allUsers,
+                                            selectedHandleToUserId = selectedMentionMap,
+                                            excludeUserId = currentUser.id
+                                        )
+                                        val allTaggedIds = (taggedUsers.toList() + mentionedIds).distinct()
                                         val activeLinkPreview = if (mediaUrls.isEmpty() && !hasActiveBackground && detectedUrl != null && detectedUrl != dismissedPreviewUrl) {
                                             linkPreview
                                         } else null
@@ -1786,7 +1929,7 @@ fun CreatePostModal(
                                             selectedFeeling,
                                             selectedLocation,
                                             backgroundStyleValue,
-                                            taggedUsers.toList(),
+                                            allTaggedIds,
                                             resolvedType,
                                             activeLinkPreview
                                         )
@@ -1825,12 +1968,15 @@ private fun CreatePostOptionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     iconTint: Color,
     label: String,
+    badgeText: String? = null,
+    testTag: String? = null,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it }
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1842,8 +1988,79 @@ private fun CreatePostOptionRow(
             fontSize = 17.sp,
             fontFamily = InterFontFamily,
             fontWeight = FontWeight.Medium,
-            color = AppColors.textPrimary
+            color = AppColors.textPrimary,
+            modifier = Modifier.weight(1f)
         )
+        if (!badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AppColors.bgChip)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    fontSize = 12.5.sp,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppColors.primaryBlue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreatePostFeelingOptionRow(
+    selectedFeeling: com.unera.social.ui.components.PostFeelingOption?,
+    selectedLabel: String?,
+    gifLoader: coil.ImageLoader,
+    onClick: () -> Unit
+) {
+    val displayOption = selectedFeeling ?: POST_FEELING_OPTIONS.first()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("create_post_feeling_row")
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Feeling3DIcon(
+            feeling = displayOption,
+            size = 26.dp,
+            gifLoader = gifLoader
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = "Feeling/activity",
+            fontSize = 17.sp,
+            fontFamily = InterFontFamily,
+            fontWeight = FontWeight.Medium,
+            color = AppColors.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        if (!selectedLabel.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(displayOption.accentColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = selectedLabel,
+                    fontSize = 12.5.sp,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppColors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

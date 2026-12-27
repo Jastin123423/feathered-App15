@@ -10,31 +10,31 @@ class OfflineLocalNotificationTest {
 
     @Test
     fun exactTitlesAndMessagesMatchSpecification() {
-        assertEquals("FEATHERED", OfflineLocalNotificationType.WELCOME.title)
+        assertEquals("feathered", OfflineLocalNotificationType.WELCOME.title)
         assertEquals(
-            "Hello! Welcome back to FEATHERED. Discover what's happening today.",
+            "Hello! Welcome back to feathered. Discover what's happening today.",
             OfflineLocalNotificationType.WELCOME.message
         )
 
-        assertEquals("FEATHERED", OfflineLocalNotificationType.NEW_POSTS.title)
+        assertEquals("feathered", OfflineLocalNotificationType.NEW_POSTS.title)
         assertEquals(
-            "You have new posts to look at! Open FEATHERED and discover what's happening.",
+            "New posts are waiting for you! Open feathered to engage with new posts.",
             OfflineLocalNotificationType.NEW_POSTS.message
         )
 
-        assertEquals("FEATHERED", OfflineLocalNotificationType.NOTIFICATIONS.title)
+        assertEquals("feathered", OfflineLocalNotificationType.NOTIFICATIONS.title)
         assertEquals(
-            "You have notifications to look at! Open FEATHERED and catch up.",
+            "You have notifications to look at! Open feathered and catch up.",
             OfflineLocalNotificationType.NOTIFICATIONS.message
         )
 
-        assertEquals("FEATHERED", OfflineLocalNotificationType.MESSAGES.title)
+        assertEquals("feathered", OfflineLocalNotificationType.MESSAGES.title)
         assertEquals(
-            "You may have messages waiting for your reply. Open FEATHERED and catch up!",
+            "You may have messages waiting for your reply. Open feathered and catch up!",
             OfflineLocalNotificationType.MESSAGES.message
         )
 
-        assertEquals("FEATHERED", OfflineLocalNotificationType.FRIEND_DISCOVERY.title)
+        assertEquals("feathered", OfflineLocalNotificationType.FRIEND_DISCOVERY.title)
         assertEquals(
             "You have new friend suggestions! Connect with people and grow your network.",
             OfflineLocalNotificationType.FRIEND_DISCOVERY.message
@@ -60,6 +60,72 @@ class OfflineLocalNotificationTest {
         // Scheduled reminders must exclude WELCOME (which triggers on app open only)
         assertEquals(4, OfflineLocalNotificationType.SCHEDULED_REMINDERS.size)
         assertFalse(OfflineLocalNotificationType.SCHEDULED_REMINDERS.contains(OfflineLocalNotificationType.WELCOME))
+    }
+
+    @Test
+    fun awayReminderTriggersAfter30MinOnlyWhenNotInApp() {
+        val minMs = 60L * 1000L
+        assertEquals(30L * minMs, OfflineNotificationPrefs.AWAY_REMINDER_DELAY_MS)
+
+        val now = 1_760_000_000_000L
+
+        // Not in app, enabled, never shown -> allowed
+        assertTrue(
+            OfflineLocalNotificationManager.canDeliverAwayReminder(
+                isMasterEnabled = true,
+                isAppInForeground = false,
+                lastAwayShownMs = 0L,
+                nowMs = now
+            )
+        )
+
+        // User is currently in the app -> blocked
+        assertFalse(
+            OfflineLocalNotificationManager.canDeliverAwayReminder(
+                isMasterEnabled = true,
+                isAppInForeground = true,
+                lastAwayShownMs = 0L,
+                nowMs = now
+            )
+        )
+
+        // Too soon after previous away notification (< 25m) -> blocked
+        assertFalse(
+            OfflineLocalNotificationManager.canDeliverAwayReminder(
+                isMasterEnabled = true,
+                isAppInForeground = false,
+                lastAwayShownMs = now - (10L * minMs),
+                nowMs = now
+            )
+        )
+
+        // After 30 min away again -> allowed
+        assertTrue(
+            OfflineLocalNotificationManager.canDeliverAwayReminder(
+                isMasterEnabled = true,
+                isAppInForeground = false,
+                lastAwayShownMs = now - (30L * minMs),
+                nowMs = now
+            )
+        )
+
+        // Rotation starts with NEW_POSTS and skips disabled types
+        val allEnabled = OfflineLocalNotificationType.SCHEDULED_REMINDERS.toSet()
+        assertEquals(
+            OfflineLocalNotificationType.NEW_POSTS,
+            OfflineLocalNotificationManager.selectNextAwayReminderType(0, allEnabled)
+        )
+        assertEquals(
+            OfflineLocalNotificationType.NOTIFICATIONS,
+            OfflineLocalNotificationManager.selectNextAwayReminderType(1, allEnabled)
+        )
+        assertEquals(
+            OfflineLocalNotificationType.MESSAGES,
+            OfflineLocalNotificationManager.selectNextAwayReminderType(
+                1,
+                setOf(OfflineLocalNotificationType.MESSAGES)
+            )
+        )
     }
 
     @Test
